@@ -21,7 +21,7 @@ def evaluate_config(
     for i in range(n_seeds):
         cfg_i = SimConfig(**{**cfg.__dict__, "seed": 100 + i})
         m = run_simulation(cfg_i)
-        assert m.conservation_ok, f"Lỗi bảo toàn request tại {exp_id}/{scenario}/seed={cfg_i.seed}"
+        assert m.conservation_ok, f"Request conservation failed for {exp_id}/{scenario}/seed={cfg_i.seed}"
         runs.append(m)
 
         if raw_collector is not None:
@@ -98,27 +98,27 @@ def evaluate_config(
 
 def export_verification_table(out_dir: str, n_seeds: int = 15):
     cases = [
-        # M/M/1 (mu = 100): 3 mức tải rho = 0.4, 0.7, 0.85
+        # M/M/1 (mu = 100) at three loads with rho = 0.4, 0.7 and 0.85
         ("M/M/1", "low",  SimConfig(gamma=40,  c=1, K=10**9, s=0.01, D=0.0, n_req=40_000), ana.mm1(40, 100)),
         ("M/M/1", "mid",  SimConfig(gamma=70,  c=1, K=10**9, s=0.01, D=0.0, n_req=40_000), ana.mm1(70, 100)),
         ("M/M/1", "high", SimConfig(gamma=85,  c=1, K=10**9, s=0.01, D=0.0, n_req=45_000), ana.mm1(85, 100)),
-        # M/M/1/K (mu = 100, K = 15): 3 mức tải
+        # M/M/1/K (mu = 100, K = 15) at three loads
         ("M/M/1/K", "low",  SimConfig(gamma=60,  c=1, K=15, s=0.01, D=0.0, n_req=40_000), ana.mm1k(60, 100, 15)),
         ("M/M/1/K", "mid",  SimConfig(gamma=90,  c=1, K=15, s=0.01, D=0.0, n_req=40_000), ana.mm1k(90, 100, 15)),
         ("M/M/1/K", "high", SimConfig(gamma=110, c=1, K=15, s=0.01, D=0.0, n_req=40_000), ana.mm1k(110, 100, 15)),
-        # M/M/inf (mu_io = 20): 3 mức tải
+        # M/M/inf (mu_io = 20) at three loads
         ("M/M/inf", "low",  SimConfig(gamma=100, c=1, K=10**9, s=1e-9, D=0.05, n_req=40_000), ana.mminf(100, 20)),
         ("M/M/inf", "mid",  SimConfig(gamma=200, c=1, K=10**9, s=1e-9, D=0.05, n_req=40_000), ana.mminf(200, 20)),
         ("M/M/inf", "high", SimConfig(gamma=400, c=1, K=10**9, s=1e-9, D=0.05, n_req=40_000), ana.mminf(400, 20)),
-        # M/M/c/c (c = 6, mu = 100): 3 mức tải
+        # M/M/c/c (c = 6, mu = 100) at three loads
         ("M/M/c/c", "low",  SimConfig(gamma=300, c=6, K=6, s=0.01, D=0.0, n_req=40_000), ana.mmcc(300, 100, 6)),
         ("M/M/c/c", "mid",  SimConfig(gamma=500, c=6, K=6, s=0.01, D=0.0, n_req=40_000), ana.mmcc(500, 100, 6)),
         ("M/M/c/c", "high", SimConfig(gamma=700, c=6, K=6, s=0.01, D=0.0, n_req=40_000), ana.mmcc(700, 100, 6)),
-        # M/M/c (c = 8, mu = 100): 3 mức tải
+        # M/M/c (c = 8, mu = 100) at three loads
         ("M/M/c", "low",  SimConfig(gamma=400, c=8, K=10**9, s=0.01, D=0.0, n_req=40_000), ana.mmc(400, 100, 8)),
         ("M/M/c", "mid",  SimConfig(gamma=600, c=8, K=10**9, s=0.01, D=0.0, n_req=40_000), ana.mmc(600, 100, 8)),
         ("M/M/c", "high", SimConfig(gamma=720, c=8, K=10**9, s=0.01, D=0.0, n_req=45_000), ana.mmc(720, 100, 8)),
-        # M/M/c/K (c = 8, K = 24, mu = 100): 3 mức tải
+        # M/M/c/K (c = 8, K = 24, mu = 100) at three loads
         ("M/M/c/K", "low",  SimConfig(gamma=600, c=8, K=24, s=0.01, D=0.0, n_req=40_000), ana.mmck(600, 100, 8, 24)),
         ("M/M/c/K", "mid",  SimConfig(gamma=750, c=8, K=24, s=0.01, D=0.0, n_req=40_000), ana.mmck(750, 100, 8, 24)),
         ("M/M/c/K", "high", SimConfig(gamma=850, c=8, K=24, s=0.01, D=0.0, n_req=40_000), ana.mmck(850, 100, 8, 24)),
@@ -176,7 +176,7 @@ def export_verification_table(out_dir: str, n_seeds: int = 15):
 
 def run_e1_throughput_curves(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = None) -> pd.DataFrame:
     rows = []
-    # 11 mức tải theo thiết kế §8 (bổ sung điểm 7000 trước vùng bão hòa 8000)
+    # Use the 11 load levels from design §8, including 7000 before saturation at 8000.
     gammas = [200, 500, 800, 1000, 1200, 2000, 4000, 6000, 7000, 8000, 10000]
     configs = [
         ("EventLoop_c1", "shared", 1, 100, 1.0),
@@ -194,7 +194,7 @@ def run_e1_throughput_curves(n_seeds: int = 10, raw_collector: Optional[List[Dic
 
 def run_e2_capacity_delay(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = None) -> pd.DataFrame:
     rows = []
-    # Nhánh 1: Quét sức chứa K (cố định c = 8)
+    # Sweep capacity K with c fixed at 8.
     for K in [16, 40, 80, 200, 800]:
         for dist in ["exp", "det"]:
             for arch in ["shared", "partitioned"]:
@@ -205,7 +205,7 @@ def run_e2_capacity_delay(n_seeds: int = 10, raw_collector: Optional[List[Dict]]
                 )
                 rows.append(evaluate_config("E2", f"sweep_K_{arch}_{dist}_K{K}_c8", cfg, n_seeds=n_seeds, raw_collector=raw_collector))
 
-    # Nhánh 2: Quét số luồng c (cố định K = 200, phân phối mũ)
+    # Sweep worker count c with K fixed at 200 and exponential service times.
     for c in [1, 2, 4, 8, 16]:
         for arch in ["shared", "partitioned"]:
             eff_kappa = 1.25 if arch == "partitioned" else 1.0
@@ -220,7 +220,7 @@ def run_e2_capacity_delay(n_seeds: int = 10, raw_collector: Optional[List[Dict]]
 
 def run_e3_sensitivity(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = None) -> pd.DataFrame:
     rows = []
-    # 1. Quét chi phí điều phối kappa (kèm mốc chuẩn SpringLoom kappa=1.0)
+    # 1. Sweep the scheduling overhead factor kappa, using Spring Loom at kappa=1.0 as the baseline.
     rows.append(evaluate_config(
         "E3", "SpringLoom_kappa_1.0",
         SimConfig(gamma=7000.0, c=8, K=160, s=1e-3, D=50e-3, arch="shared", kappa=1.0),
@@ -230,14 +230,14 @@ def run_e3_sensitivity(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = 
         cfg = SimConfig(gamma=7000.0, c=8, K=160, s=1e-3, D=50e-3, arch="partitioned", kappa=kappa)
         rows.append(evaluate_config("E3", f"Bun_kappa_{kappa}", cfg, n_seeds=n_seeds, raw_collector=raw_collector))
 
-    # 2. Quét độ trễ I/O D (sửa kappa = 1.0 cho shared, 1.25 cho partitioned)
+    # 2. Sweep I/O delay D with kappa fixed at 1.0 for shared queues and 1.25 for partitioned queues.
     for D in [10e-3, 50e-3, 200e-3]:
         for arch in ["shared", "partitioned"]:
             eff_kappa = 1.25 if arch == "partitioned" else 1.0
             cfg = SimConfig(gamma=6000.0, c=8, K=160, s=1e-3, D=D, arch=arch, kappa=eff_kappa)
             rows.append(evaluate_config("E3", f"{arch}_D_{int(D*1000)}ms", cfg, n_seeds=n_seeds, raw_collector=raw_collector))
 
-    # 3. Quét thời gian xử lý CPU s (phân biệt I/O-bound vs CPU-bound)
+    # 3. Sweep CPU service time s to compare I/O-bound and CPU-bound workloads.
     for s in [0.5e-3, 1e-3, 2e-3]:
         for arch in ["shared", "partitioned"]:
             eff_kappa = 1.25 if arch == "partitioned" else 1.0
@@ -255,7 +255,7 @@ def run_e4_closed_loop(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = 
             ("Bun", "partitioned", 8, 800, 1.25),
             ("SpringLoom", "shared", 8, 800, 1.0),
         ]:
-            # Nhánh A: K hữu hạn với n_req = max(40_000, 100 * C)
+            # Finite K with n_req = max(40_000, 100 * C)
             n_req_fin = max(40_000, 100 * C)
             cfg_fin = SimConfig(
                 gamma=0.0, c=c, K=K_fin, s=1e-3, D=50e-3, arch=arch, kappa=kappa,
@@ -263,7 +263,7 @@ def run_e4_closed_loop(n_seeds: int = 10, raw_collector: Optional[List[Dict]] = 
             )
             rows.append(evaluate_config("E4", f"{label}_Kfin_C{C}", cfg_fin, n_seeds=n_seeds, raw_collector=raw_collector))
 
-            # Nhánh B: K/core = vô cực (K = 10^9)
+            # Effectively infinite K per core (K = 10^9)
             n_req_inf = max(40_000, 40 * C)
             cfg_inf = SimConfig(
                 gamma=0.0, c=c, K=10**9, s=1e-3, D=50e-3, arch=arch, kappa=kappa,
@@ -295,29 +295,29 @@ def main():
     t0 = time.time()
     raw_runs: List[Dict] = []
 
-    print("=== 1. Chạy Verification Summary (3 mức tải x 6 mô hình) ===")
+    print("=== 1. Verify six models at three load levels each ===")
     export_verification_table("results", n_seeds=15)
 
-    print("\n=== 2. Chạy Thực nghiệm E1 - E5 & Lưu dữ liệu từng seed ===")
+    print("\n=== 2. Run experiments E1 through E5 and save per-seed data ===")
     run_e1_throughput_curves(n_seeds=10, raw_collector=raw_runs).to_csv("results/e1_throughput_curves.csv", index=False)
-    print("-> Đã xuất results/e1_throughput_curves.csv")
+    print("-> Wrote results/e1_throughput_curves.csv")
 
     run_e2_capacity_delay(n_seeds=10, raw_collector=raw_runs).to_csv("results/e2_capacity_delay.csv", index=False)
-    print("-> Đã xuất results/e2_capacity_delay.csv")
+    print("-> Wrote results/e2_capacity_delay.csv")
 
     run_e3_sensitivity(n_seeds=10, raw_collector=raw_runs).to_csv("results/e3_loom_vs_bun_sensitivity.csv", index=False)
-    print("-> Đã xuất results/e3_loom_vs_bun_sensitivity.csv")
+    print("-> Wrote results/e3_loom_vs_bun_sensitivity.csv")
 
     run_e4_closed_loop(n_seeds=10, raw_collector=raw_runs).to_csv("results/e4_closed_loop.csv", index=False)
-    print("-> Đã xuất results/e4_closed_loop.csv")
+    print("-> Wrote results/e4_closed_loop.csv")
 
     run_e5_special_scenarios(n_seeds=10, raw_collector=raw_runs).to_csv("results/e5_special_scenarios.csv", index=False)
-    print("-> Đã xuất results/e5_special_scenarios.csv")
+    print("-> Wrote results/e5_special_scenarios.csv")
 
     pd.DataFrame(raw_runs).to_csv("results/raw_seed_runs.csv", index=False)
-    print("-> Đã xuất results/raw_seed_runs.csv (dữ liệu từng seed cho kiểm định ghép cặp & ANOVA)")
+    print("-> Wrote results/raw_seed_runs.csv (per-seed data for paired tests and ANOVA)")
 
-    print(f"\nHoàn tất toàn bộ sau {time.time() - t0:.1f}s! Dữ liệu đã lưu tại thư mục results/.")
+    print(f"\nCompleted in {time.time() - t0:.1f}s. Results are in results/.")
 
 
 if __name__ == "__main__":

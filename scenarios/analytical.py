@@ -48,7 +48,7 @@ def mmc(lam: float, mu: float, c: int) -> Dict[str, float]:
 
 
 def mmcc(lam: float, mu: float, c: int) -> Dict[str, float]:
-    """Mô hình Erlang-B (M/M/c/c, hàng chờ = 0)."""
+    """Compute Erlang B metrics for an M/M/c/c system with no waiting room."""
     a = lam / mu
     pb = erlang_b(c, a)
     lam_eff = lam * (1.0 - pb)
@@ -56,7 +56,7 @@ def mmcc(lam: float, mu: float, c: int) -> Dict[str, float]:
 
 
 def mmck(lam: float, mu: float, c: int, K: int) -> Dict[str, float]:
-    """Giải tích chính xác M/M/c/K (K >= c) tính trong không gian log tránh tràn số."""
+    """Compute exact M/M/c/K metrics for K >= c in log space to avoid overflow."""
     a = lam / mu
     lp = []
     for n in range(K + 1):
@@ -83,7 +83,7 @@ def mmck(lam: float, mu: float, c: int, K: int) -> Dict[str, float]:
 
 def tandem_analytical(lam: float, c: int, K: int, s: float, D: float,
                       arch: str = "shared", kappa: float = 1.0) -> Dict[str, float]:
-    """Giải tích mạng nối tiếp CPU -> I/O cho Event Loop, Loom (shared) và Bun (partitioned)."""
+    """Compute CPU and I/O tandem network metrics for Event Loop and Loom (shared) or Bun (partitioned)."""
     if arch == "partitioned":
         k_per_q = max(1, K // c)
         sub = mmck(lam / c, 1.0 / (kappa * s), 1, k_per_q)

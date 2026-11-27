@@ -16,14 +16,16 @@ def assert_metric_close(
     max_rel: float = 0.05,
     abs_floor: float = 0.005,
 ) -> None:
-    """Chấp nhận sai số tương đối < max_rel HOẶC giá trị giải tích nằm trong CI95 / sai số tuyệt đối nhỏ."""
+    """Accept a relative error below max_rel, a 95% CI covering the analytical value,
+    or an absolute error at or below abs_floor.
+    """
     sim_val = stat["mean"]
     hw = stat.get("half_width", 0.0) or 0.0
     assert (
         rel_err(sim_val, ana_val) < max_rel
         or abs(sim_val - ana_val) <= max(hw, abs_floor)
     ), (
-        f"Sai lệch vượt ngưỡng: sim={sim_val:.6f}, ana={ana_val:.6f}, "
+        f"Error exceeds tolerance for sim={sim_val:.6f}, ana={ana_val:.6f}, "
         f"rel_err={rel_err(sim_val, ana_val):.4f}, hw={hw:.6f}"
     )
 

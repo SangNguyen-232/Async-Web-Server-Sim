@@ -38,7 +38,7 @@ def _time_average(trace: list, col: int, t_warm: float, t_stop: float) -> float:
 
 
 def run_simulation(cfg: SimConfig) -> SimMetrics:
-    """Chạy một lượt mô phỏng DES hoàn chỉnh và trả về các metric sau warm-up."""
+    """Run one discrete-event simulation and return its post-warm-up metrics."""
     eff_s = cfg.s * (cfg.kappa if cfg.arch == "partitioned" else 1.0)
     cap_rate = cfg.c / eff_s
 
@@ -86,7 +86,7 @@ def run_simulation(cfg: SimConfig) -> SimMetrics:
     t_stop = src.t_last
     T_obs = t_stop - t_warm
 
-    # Lọc các request hoàn thành theo thời điểm rời hệ thống (t_arr + R) nằm trong [t_warm, t_stop]
+    # Count completed requests whose departure time (t_arr + R) falls in [t_warm, t_stop].
     obs_done = [r for r in sink.records if t_warm <= (r[0] + r[1]) <= t_stop]
     obs_rej = [ta for ta in sink.rejected if t_warm <= ta <= t_stop]
 
@@ -131,12 +131,12 @@ def run_simulation(cfg: SimConfig) -> SimMetrics:
 
 
 def run_replications(base_cfg: SimConfig, n_seeds: int = 10, start_seed: int = 1) -> Dict[str, Dict[str, float]]:
-    """Chạy lặp n_seeds hạt giống và trả về thống kê kèm khoảng tin cậy 95%."""
+    """Run replications with n_seeds independent seeds and return statistics with 95% confidence intervals."""
     runs: List[SimMetrics] = []
     for i in range(n_seeds):
         cfg_i = SimConfig(**{**base_cfg.__dict__, "seed": start_seed + i})
         res = run_simulation(cfg_i)
-        assert res.conservation_ok, f"Lỗi bảo toàn request ở seed={cfg_i.seed}"
+        assert res.conservation_ok, f"Request conservation failed for seed={cfg_i.seed}"
         runs.append(res)
 
     metric_keys = ["Pblock", "X", "R", "Wq", "W_cpu", "p95", "p99", "L_cpu", "L_io", "L_sys", "U"]

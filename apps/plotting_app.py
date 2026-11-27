@@ -1,4 +1,7 @@
-"""[TV3] Đọc CSV kết quả DES của TV2 và xuất biểu đồ khoa học CI95 và các bảng phân tích thực nghiệm."""
+"""Generate plots with 95% confidence intervals and summary tables from simulation CSVs.
+
+Team member 3 maintains the plots. Team member 2 supplies the benchmark results.
+"""
 import argparse
 import sys
 from io import BytesIO
@@ -22,6 +25,9 @@ FILES = {
     "verification": "verification_summary.csv",
 }
 RAW_SEEDS_FILE = "raw_seed_runs.csv"
+SUMMARY_TITLE = "# DES results analysis"
+# Recognize the exact title of pre-translation reports when updating their output files.
+LEGACY_SUMMARY_TITLE = "# Ph\u00e2n t\u00edch k\u1ebft qu\u1ea3 DES"
 PARAMS = (
     "arch", "gamma", "c", "K", "s", "D", "kappa", "dist_cpu", "dist_io",
     "closed_C", "backend_limit", "heavy_prob", "heavy_mult", "routing", "think_time", "t_err",
@@ -31,11 +37,11 @@ METRICS = (
     "L_cpu", "L_io", "L_sys", "XR", "XRLittle", "p99_cpu",
 )
 NON_NEGATIVE = ("Pblock", "X", "X_err", "R", "Wq", "W_cpu", "p95", "p99", "L_cpu", "L_io", "L_sys", "U")
-LOAD = "Tải đến γ (req/s)"
-BLOCK = "Xác suất từ chối P_block (%)"
+LOAD = "Arrival rate γ (req/s)"
+BLOCK = "Blocking probability P_block (%)"
 DPI = 240
 
-# Bảng màu thống nhất theo hệ thống trên mọi biểu đồ.
+# Use the same color for each system across all plots.
 COLORS = {
     "event_loop": "#2ca02c",
     "loom": "#1f77b4",
@@ -48,10 +54,10 @@ COLORS = {
 
 def require(df, *columns):
     if df.empty:
-        raise ValueError("chưa có dòng dữ liệu")
+        raise ValueError("no data rows")
     missing = sorted(set(columns) - set(df))
     if missing:
-        raise ValueError("thiếu cột " + ", ".join(missing))
+        raise ValueError("missing columns: " + ", ".join(missing))
 
 
 def require_ci(df, *metrics):
@@ -60,11 +66,11 @@ def require_ci(df, *metrics):
         mean, low, high = (df[metric + s] for s in ("_mean", "_ci_low", "_ci_high"))
         valid = np.isfinite(mean) & np.isfinite(low) & np.isfinite(high) & mean.between(low, high)
         if not valid.all():
-            raise ValueError(f"{metric} có {(~valid).sum()} dòng thiếu hoặc sai CI95 (cần ít nhất hai seed)")
+            raise ValueError(f"{metric} has {(~valid).sum()} rows with missing or invalid 95% confidence intervals (at least two seeds are required)")
 
 
 def mean_ci(values):
-    """Tính trung bình, SD và CI95 t-Student (m-1 bậc tự do) qua các seed độc lập (Design.pdf, §4.4)."""
+    """Compute the mean, SD and 95% Student's t interval across m independent seeds with m−1 degrees of freedom (Design.pdf, §4.4)."""
     values = pd.Series(values, dtype=float).dropna()
     m = len(values)
     if m == 0:
@@ -78,7 +84,7 @@ def mean_ci(values):
 
 
 def deduplicate_shared_pivots(frame, *, extra_keys=(), filename="", notes=None):
-    """Gộp các dòng điểm gốc dùng chung giữa hai nhánh quét khi mọi chỉ số đo trùng khớp."""
+    """Merge baseline rows shared by two parameter sweeps when all their measurements agree."""
     keys = [k for k in (*PARAMS, *extra_keys) if k in frame]
     if not keys or not frame.duplicated(keys).any():
         return frame
@@ -92,14 +98,14 @@ def deduplicate_shared_pivots(frame, *, extra_keys=(), filename="", notes=None):
         for col in check_cols:
             vals = grp[col].dropna().to_numpy(dtype=float)
             if len(vals) > 1 and not np.allclose(vals, vals[0], rtol=1e-9, atol=1e-11):
-                # Giữ nguyên để bước kiểm tra cấu hình báo lỗi khi có hai dòng xung đột thực sự.
+                # Keep conflicting rows so configuration validation can report them.
                 return frame
     dedup = frame.drop_duplicates(subset=keys, keep="first").reset_index(drop=True)
     if notes is not None and filename:
         n_dup = len(frame) - len(dedup)
         notes.append(
-            f"{filename} có {n_dup} dòng điểm gốc dùng chung giữa các nhánh quét "
-            f"({len(dedup)} cấu hình tham số phân biệt trên {len(frame)} dòng CSV); đã gộp điểm trùng khớp."
+            f"{filename} contains {n_dup} duplicate baseline rows shared by parameter sweeps. "
+            f"Merging matching rows leaves {len(dedup)} distinct configurations from {len(frame)} CSV rows."
         )
     return dedup
 
@@ -107,7 +113,7 @@ def deduplicate_shared_pivots(frame, *, extra_keys=(), filename="", notes=None):
 def aggregate_seeds(frame):
     keys = [k for k in ("exp_id", "scenario", *PARAMS, "level", "K_per_core", "rho_ref") if k in frame]
     if not keys or frame.seed.isna().any() or frame.duplicated(keys + ["seed"]).any():
-        raise ValueError("cấu hình/seed thiếu hoặc trùng, không thể tính CI95")
+        raise ValueError("missing or duplicate configuration/seed pairs prevent calculation of the 95% confidence interval")
     rows = []
     for _, group in frame.groupby(keys, dropna=False, sort=True):
         row = group.iloc[0][keys].to_dict()
@@ -118,7 +124,7 @@ def aggregate_seeds(frame):
                     row[f"{metric}_{suffix}"] = value
         for col in (c for c in group if c.startswith("ana_")):
             if group[col].nunique() > 1:
-                raise ValueError(f"{col} thay đổi giữa các seed cùng cấu hình")
+                raise ValueError(f"{col} varies across seeds for the same configuration")
             row[col] = group[col].max()
         rows.append(row)
     return pd.DataFrame(rows)
@@ -137,9 +143,9 @@ def _validate_table_columns(raw):
             valid = values.ge(0) if col == "gamma" else values.gt(0)
             if not (valid & np.isfinite(values)).all():
                 bound = "≥ 0" if col == "gamma" else "> 0"
-                raise ValueError(f"{col} phải hữu hạn và {bound}")
+                raise ValueError(f"{col} must be finite and {bound}")
     if "arch" in raw and not raw.arch.isin(["shared", "partitioned"]).all():
-        raise ValueError("arch phải là shared hoặc partitioned")
+        raise ValueError("arch must be shared or partitioned")
 
 
 def read_csv(path, key, *, notes=None):
@@ -158,7 +164,7 @@ def read_csv(path, key, *, notes=None):
             intervals = [col for col in frame if col.endswith(("_ci_low", "_ci_high"))]
             frame.loc[~frame.n_seeds.ge(2), intervals] = np.nan
     if key == "e4":
-        # Hệ kín: Sink chờ z sau thành công và t_err sau từ chối; runner TV2 dùng z = 0, t_err = 10 ms .
+        # In a closed loop, the sink waits z after success and t_err after rejection. The benchmark uses z = 0 and t_err = 10 ms.
         suffix = "" if seeded else "_mean"
         if {"X" + suffix, "R" + suffix} <= set(frame):
             if "XR" + suffix not in frame:
@@ -175,7 +181,7 @@ def read_csv(path, key, *, notes=None):
 
 
 def attach_raw_seeds(input_dir, data, raw, notes):
-    """Ghép dữ liệu từng seed từ raw_seed_runs.csv (nếu có) để tính CI95 của tích X·R và kiểm định ghép cặp."""
+    """Join per-seed data from raw_seed_runs.csv when available to compute the 95% CI for X·R and run paired tests."""
     seed_path = input_dir / RAW_SEEDS_FILE
     if not seed_path.is_file():
         return
@@ -227,7 +233,7 @@ def capacity(row):
 
 
 def system_style(row, idx=0):
-    """Trả về (mã màu, khóa sắp xếp) thống nhất cho Event loop, Loom và Bun."""
+    """Return a consistent color and sort key for the event loop, Loom and Bun."""
     arch = getattr(row, "arch", row["arch"] if isinstance(row, dict) else "shared")
     c = float(getattr(row, "c", row["c"] if isinstance(row, dict) else 1))
     kappa = float(getattr(row, "kappa", row["kappa"] if isinstance(row, dict) else 1.0))
@@ -245,7 +251,7 @@ def system_style(row, idx=0):
 
 
 def groups(df, x, *, omit=()):
-    """Nhóm các cấu hình giữ cố định mọi tham số ngoài trục x và sắp theo thứ tự hệ thống."""
+    """Group configurations with matching parameters except for x, then sort by system."""
     require(df, x, "arch")
     keys = [k for k in PARAMS if k in df and k != x and k not in omit]
     varying = {k for k in keys if df[k].nunique(dropna=False) > 1}
@@ -256,8 +262,8 @@ def groups(df, x, *, omit=()):
         if row.arch == "partitioned":
             label = "Bun"
         else:
-            label = "Hàng chung" if x == "c" else ("Event loop" if row.get("c") == 1 else "Loom")
-        symbols = {"gamma": "γ", "kappa": "κ", "dist_cpu": "CPU", "closed_C": "C", "heavy_prob": "p dài"}
+            label = "Shared queue" if x == "c" else ("Event loop" if row.get("c") == 1 else "Loom")
+        symbols = {"gamma": "γ", "kappa": "κ", "dist_cpu": "CPU", "closed_C": "C", "heavy_prob": "p(long)"}
         for k in keys:
             if k == "arch" or (k == "kappa" and row.arch == "shared"):
                 continue
@@ -272,7 +278,7 @@ def groups(df, x, *, omit=()):
                 value = f"{value:g}"
             label += f" · {symbols.get(k, k)}={value}"
         if part[x].duplicated().any():
-            raise ValueError(f"{label} có nhiều dòng tại cùng {x}, cần phân biệt cấu hình")
+            raise ValueError(f"{label} has multiple rows at the same {x} value. Distinguish the configurations before plotting.")
         _, order = system_style(row)
         num_key = tuple(
             (0, float(row[k])) if isinstance(row[k], (int, float, np.number)) and np.isfinite(row[k])
@@ -285,7 +291,7 @@ def groups(df, x, *, omit=()):
 
 
 def capacity_ticks(ax, levels, label):
-    """K = 10⁹ biểu diễn bộ đệm vô hạn trong bộ dữ liệu."""
+    """The dataset uses K = 10⁹ to represent an infinite buffer."""
     ax.set_xticks(range(len(levels)), ["∞" if np.isinf(v) else f"{v:g}" for v in levels])
     ax.set_xlabel(label)
 
@@ -313,7 +319,7 @@ def curve(ax, df, x, metric, label, *, color=None, ls="-", marker="o", mfc=None,
     xs = df[x].to_numpy(float) * xscale
     ys = df[metric + "_mean"].to_numpy(float) * yscale
     if not (np.isfinite(xs) & np.isfinite(ys)).any():
-        raise ValueError(f"{x}/{metric}_mean thiếu giá trị hữu hạn")
+        raise ValueError(f"no rows contain finite values for both {x} and {metric}_mean")
     line, = ax.plot(
         xs, ys, linestyle=ls, marker=marker, ms=4.2, lw=1.7,
         label=label, color=color, markerfacecolor=mfc if mfc is not None else color,
@@ -324,14 +330,14 @@ def curve(ax, df, x, metric, label, *, color=None, ls="-", marker="o", mfc=None,
         hi = df[high].to_numpy(float) * yscale
         valid = np.isfinite(lo) & np.isfinite(hi)
         if (valid & ((lo > ys) | (hi < ys))).any():
-            raise ValueError(f"CI95 của {metric} không bao giá trị trung bình")
+            raise ValueError(f"the 95% CI for {metric} does not contain the mean")
         ax.fill_between(xs, lo, hi, color=line.get_color(), alpha=0.16)
         ax.vlines(xs[valid], lo[valid], hi[valid], color=line.get_color(), lw=0.95)
     return line
 
 
 def knee(df):
-    """Tải đầu tiên trước bước có thông lượng tăng dưới 2% so với bước trước theo quy ước của bộ phân tích."""
+    """Return the load just before the first step with less than 2% throughput growth."""
     ordered = df.sort_values("gamma").dropna(subset=["gamma", "X_mean"])
     x = ordered.X_mean.to_numpy()
     steps = np.flatnonzero((x[:-1] > 0) & (x[1:] < x[:-1] * 1.02))
@@ -371,7 +377,7 @@ def fig1_throughput(df):
         tag = " = ".join(sorted(formulas))
         ax.axhline(cap, ls="--", color="0.45", lw=1.0, zorder=1)
         ax.annotate(
-            f"Trần {tag} = {cap:g} req/s",
+            f"Capacity {tag} = {cap:g} req/s",
             xy=(0.99, cap), xycoords=ax.get_yaxis_transform(),
             xytext=(0, 5), textcoords="offset points",
             ha="right", va="bottom", fontsize=8, color="0.28",
@@ -379,22 +385,22 @@ def fig1_throughput(df):
         )
 
     g = np.array([x_min, x_max])
-    ax.plot(g, 0.95 * g, ":", color="0.35", lw=1.3, label="Ngưỡng X = 0,95·γ")
+    ax.plot(g, 0.95 * g, ":", color="0.35", lw=1.3, label="Threshold X = 0.95·γ")
 
     handles, labels = ax.get_legend_handles_labels()
     if has_knee:
         handles.extend([
             Line2D([], [], ls="none", marker="D", ms=7, mfc="none", mec="0.25", mew=1.4,
-                   label="Knee theo quy ước tăng < 2%"),
+                   label="Knee (< 2% growth at next load)"),
             Line2D([], [], ls="none", marker="x", ms=6.5, color="0.25", mew=1.4,
-                   label="Tải xác nhận mức tăng < 2%"),
+                   label="Load confirming < 2% growth"),
         ])
-        labels.extend(["Knee theo quy ước tăng < 2%", "Tải xác nhận mức tăng < 2%"])
-    handles.append(Line2D([], [], ls="--", color="0.45", lw=1.0, label="Trần lý thuyết CPU"))
-    labels.append("Trần lý thuyết CPU")
+        labels.extend(["Knee (< 2% growth at next load)", "Load confirming < 2% growth"])
+    handles.append(Line2D([], [], ls="--", color="0.45", lw=1.0, label="Theoretical CPU capacity"))
+    labels.append("Theoretical CPU capacity")
 
-    axis(ax, LOAD, "Thông lượng thành công X (req/s)")
-    ax.set_title("Hình 1. Thông lượng X và điểm bão hòa theo tải γ (CI95)")
+    axis(ax, LOAD, "Successful throughput X (req/s)")
+    ax.set_title("Figure 1. Throughput X and saturation knees by arrival rate γ (95% CI)")
     ax.legend(handles, labels, fontsize=8, framealpha=0.92, loc="upper left")
     return fig
 
@@ -405,7 +411,7 @@ def fig2_latency(df):
     series = list(groups(df, "gamma"))
     x_max = df.gamma.max()
     show_limits = "D" in df and df.D.between(0, 0.05).all()
-    for ax, metric, name in zip(axes, ["R", "p95", "p99"], ["trung bình", "p95", "p99"]):
+    for ax, metric, name in zip(axes, ["R", "p95", "p99"], ["mean", "p95", "p99"]):
         for i, (label, part) in enumerate(series):
             color, _ = system_style(part.iloc[0], i)
             curve(ax, part, "gamma", metric, label, color=color, yscale=1000)
@@ -413,7 +419,7 @@ def fig2_latency(df):
             level = 100 if metric == "R" else 300
             ax.axhline(level, color="0.35", ls="--", lw=1.1)
             ax.annotate(
-                f"Ngưỡng {level} ms",
+                f"{level} ms threshold",
                 xy=(x_max, level), xytext=(-6, 4), textcoords="offset points",
                 ha="right", fontsize=8, color="0.28",
                 bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.8),
@@ -422,8 +428,8 @@ def fig2_latency(df):
     handles, labels = axes[0].get_legend_handles_labels()
     if show_limits:
         handles.append(Line2D([], [], ls="--", color="0.35", lw=1.1))
-        labels.append("Ngưỡng khi D ≤ 50 ms (100 ms / 300 ms)")
-    fig.suptitle("Hình 2. Thời gian phản hồi trung bình, p95 và p99 theo tải γ (CI95)")
+        labels.append("Thresholds for D ≤ 50 ms (100 ms / 300 ms)")
+    fig.suptitle("Figure 2. Mean, p95 and p99 response times by arrival rate γ (95% CI)")
     fig.legend(handles, labels, loc="outside lower center", ncol=3, fontsize=8.2, frameon=True, framealpha=0.95)
     return fig
 
@@ -431,8 +437,8 @@ def fig2_latency(df):
 def fig3_blocking(e1, e2, notes):
     panels = []
     for df, x, source, xlabel in [
-        (e1, "gamma", "tệp e1 (thiết kế E1)", LOAD),
-        (e2, "K", "tệp e2 (thiết kế E4)", "Tổng sức chứa CPU K (request)"),
+        (e1, "gamma", "e1 dataset (design E1)", LOAD),
+        (e2, "K", "e2 dataset (design E4)", "Total CPU capacity K (requests)"),
     ]:
         try:
             require(df, "gamma", x, "ana_Pblock")
@@ -445,9 +451,9 @@ def fig3_blocking(e1, e2, notes):
                 if by_load:
                     panels.append(("gamma", LOAD, by_load))
         except ValueError as err:
-            notes.append(f"Hình 3, {source} — {err}.")
+            notes.append(f"Figure 3, {source} — {err}.")
     if not panels:
-        raise ValueError("thiếu lát cắt có Pblock mô phỏng và giải tích")
+        raise ValueError("no sweep contains both simulated and analytical Pblock values")
     fig, axes = plt.subplots(
         len(panels), 1, figsize=(10, 4.0 * len(panels)), squeeze=False, layout="constrained"
     )
@@ -468,32 +474,32 @@ def fig3_blocking(e1, e2, notes):
             part = part.sort_values(plot_x)
             curve(ax, part, plot_x, "Pblock", label, color=color, yscale=100)
             ax.plot(part[plot_x], 100 * part.ana_Pblock, "x--", ms=4.5, lw=1.1, color=color)
-        ax.plot([], [], "x--", color="0.35", label="Giải tích (cùng màu với mô phỏng)")
-        ax.axhline(1, color="0.35", ls=":", lw=1.2, label="Ngưỡng 1%")
+        ax.plot([], [], "x--", color="0.35", label="Analytical (matches simulation color)")
+        ax.axhline(1, color="0.35", ls=":", lw=1.2, label="1% threshold")
         axis(ax, xlabel, BLOCK)
         if discrete:
             capacity_ticks(ax, levels, xlabel)
         legend(ax)
-    fig.suptitle("Hình 3. Xác suất từ chối P_block theo tải γ và sức chứa K (CI95 vs giải tích)")
+    fig.suptitle("Figure 3. Blocking probability by arrival rate γ and capacity K (95% CI and analytical values)")
     return fig
 
 
 def fig4_utilization(e1, e3, notes):
     panels = []
-    for source, df in [("Quét tải (E1)", e1), ("Quét tham số (E3)", e3)]:
+    for source, df in [("Load sweep (E1)", e1), ("Parameter sweep (E3)", e3)]:
         try:
             require(df, "U_mean", "gamma")
             df = df.dropna(subset=["U_mean", "gamma"])
             items = list(groups(df, "gamma"))
             if not items:
-                raise ValueError("chưa có cấu hình")
+                raise ValueError("no configurations")
             if not {"U_ci_low", "U_ci_high"} <= set(df):
-                notes.append(f"Hình 4, {source} — thiếu U_ci_low hoặc U_ci_high, ô chỉ ghi U trung bình.")
+                notes.append(f"Figure 4, {source} — U_ci_low or U_ci_high is missing. Cells report mean U only.")
             panels.append((source, items, sorted(df.gamma.dropna().unique())))
         except ValueError as err:
-            notes.append(f"Hình 4, {source} — {err}.")
+            notes.append(f"Figure 4, {source} — {err}.")
     if not panels:
-        raise ValueError("thiếu U_mean theo cấu hình và tải")
+        raise ValueError("missing U_mean by configuration and load")
 
     cmap = plt.get_cmap("viridis").copy()
     cmap.set_bad("#efefef")
@@ -529,8 +535,8 @@ def fig4_utilization(e1, e3, notes):
             xticks=range(len(loads)), xticklabels=[f"{g:g}" for g in loads], xlabel=LOAD,
             yticks=range(len(items)), yticklabels=[label for label, _ in items], title=source,
         )
-    fig.colorbar(img, ax=list(axes.flat), label="Hiệu suất CPU U (%)", shrink=0.82)
-    fig.suptitle("Hình 4. Bản đồ nhiệt hiệu suất CPU U theo hệ và tải · ô ghi U (%) và [CI95]")
+    fig.colorbar(img, ax=list(axes.flat), label="CPU utilization U (%)", shrink=0.82)
+    fig.suptitle("Figure 4. CPU utilization by system and load. Cells show U (%) and its 95% CI.")
     return fig
 
 
@@ -541,7 +547,7 @@ def fig6_capacity(df):
     work["q"] = (work.K / work.c).mask(work.K >= 10**9, np.inf)
     work["rho_ref"] = (work.gamma / work.apply(capacity, axis=1)).round(10)
 
-    # E4, bảng 9: cùng ρ_ref khi thay c nên tải tuyệt đối phụ thuộc công suất CPU.
+    # E4 in Table 9 holds ρ_ref constant as c changes, so the absolute load depends on CPU capacity.
     grid = work[np.isclose(work.rho_ref, 0.95) & np.isclose(work.s, 0.001)
                 & work.c.isin([1, 4, 8]) & work.q.isin([10, 100, np.inf])]
     if "D" in grid:
@@ -570,21 +576,21 @@ def fig6_capacity(df):
                     label, color=color, ls="--" if is_det else "-", marker="s" if is_det else "o",
                     mfc="white" if is_det else color, yscale=100,
                 )
-            ax.axhline(1, color="0.35", ls=":", lw=1.2, label="Ngưỡng 1%")
+            ax.axhline(1, color="0.35", ls=":", lw=1.2, label="1% threshold")
             row = frame.iloc[0]
-            kind = f"Hàng riêng (κ={row.kappa:g})" if row.arch == "partitioned" else "Hàng chung"
+            kind = f"Partitioned queues (κ={row.kappa:g})" if row.arch == "partitioned" else "Shared queue"
             cells = len(frame[["c", "q"]].drop_duplicates())
-            ax.set_title(f"{kind} · ρ_ref = 0,95 · {cells}/9 tổ hợp c và K/c")
-            axis(ax, "Sức chứa trên mỗi core K/c (request/core)", BLOCK)
+            ax.set_title(f"{kind} · ρ_ref = 0.95 · {cells}/9 combinations of c and K/c")
+            axis(ax, "Capacity per core K/c (requests/core)", BLOCK)
             capacity_ticks(ax, levels, ax.get_xlabel())
             legend(ax)
-        fig.suptitle("Hình 6. Xác suất từ chối P_block theo số core c và sức chứa K/c (CI95)")
+        fig.suptitle("Figure 6. Blocking probability by core count c and capacity per core K/c (95% CI)")
         return fig
 
     k_sweeps = sweeps(work, "K", omit=("q", "rho_ref"))
     c_sweeps = sweeps(work, "c", omit=("q", "rho_ref"))
     if not k_sweeps and not c_sweeps:
-        raise ValueError("cần ít nhất hai mức K hoặc hai mức c để vẽ Hình 6")
+        raise ValueError("Figure 6 requires at least two values of K or two values of c")
 
     ncols = int(bool(k_sweeps)) + int(bool(c_sweeps))
     fig, axes = plt.subplots(1, ncols, figsize=(5.8 * ncols, 4.9), squeeze=False, layout="constrained")
@@ -604,14 +610,14 @@ def fig6_capacity(df):
                 label, color=color, ls="--" if is_det else "-", marker="s" if is_det else "o",
                 mfc="white" if is_det else color, yscale=100,
             )
-        ax_k.axhline(1, color="0.35", ls=":", lw=1.2, label="Ngưỡng 1%")
+        ax_k.axhline(1, color="0.35", ls=":", lw=1.2, label="1% threshold")
         conditions = {(p.c.iloc[0], p.gamma.iloc[0]) for _, p in k_sweeps}
-        k_title = "Quét K/c (giữ c và λ trên từng đường)"
+        k_title = "K/c sweep (fixed c and λ per curve)"
         if len(conditions) == 1:
             c0, g0 = conditions.pop()
-            k_title = f"Quét K/c (c = {c0:g}, λ = {g0:g} req/s)"
+            k_title = f"K/c sweep (c = {c0:g}, λ = {g0:g} req/s)"
         ax_k.set_title(k_title)
-        axis(ax_k, "Sức chứa trên mỗi core K/c (request/core)", BLOCK)
+        axis(ax_k, "Capacity per core K/c (requests/core)", BLOCK)
         capacity_ticks(ax_k, q_levels, ax_k.get_xlabel())
         legend(ax_k)
 
@@ -628,20 +634,20 @@ def fig6_capacity(df):
                 has_ana = True
                 ax_c.plot(pos_part["position"], 100 * pos_part["ana_Pblock"], "x--", ms=4.5, lw=1.1, color=color)
         if has_ana:
-            ax_c.plot([], [], "x--", color="0.35", label="Giải tích (cùng màu)")
-        ax_c.axhline(1, color="0.35", ls=":", lw=1.2, label="Ngưỡng 1%")
+            ax_c.plot([], [], "x--", color="0.35", label="Analytical (matching color)")
+        ax_c.axhline(1, color="0.35", ls=":", lw=1.2, label="1% threshold")
         conditions = {(p.K.iloc[0], p.gamma.iloc[0]) for _, p in c_sweeps}
-        c_title = "Quét c (giữ K và λ trên từng đường)"
+        c_title = "Core count sweep (fixed K and λ per curve)"
         if len(conditions) == 1:
             k0, g0 = conditions.pop()
             k_str = "∞" if k0 >= 10**9 else f"{k0:g}"
-            c_title = f"Quét c (K = {k_str}, λ = {g0:g} req/s)"
+            c_title = f"Core count sweep (K = {k_str}, λ = {g0:g} req/s)"
         ax_c.set_title(c_title)
         ax_c.set_xticks(range(len(c_levels)), [f"{v:g}" for v in c_levels])
-        axis(ax_c, "Số core / worker c", BLOCK)
+        axis(ax_c, "Number of cores / workers c", BLOCK)
         legend(ax_c)
 
-    fig.suptitle("Hình 6. Xác suất từ chối P_block theo sức chứa K/c và số core c (CI95)")
+    fig.suptitle("Figure 6. Blocking probability by capacity per core K/c and core count c (95% CI)")
     return fig
 
 
@@ -653,7 +659,7 @@ def fig8_verification(df, path):
     require(df, *base_cols)
     order = {"M/M/1": 0, "M/M/1/K": 1, "M/M/c": 2, "M/M/c/K": 3, "M/M/c/c": 4, "M/M/inf": 5}
     lvl_order = {"low": 0, "mid": 1, "high": 2}
-    lvl_label = {"low": "Thấp", "mid": "Trung bình", "high": "Cao"}
+    lvl_label = {"low": "Low", "mid": "Medium", "high": "High"}
 
     rich = {
         "Load_Level", "gamma", "c", "K", "Sim_W", "Ana_W", "Err_W_pct",
@@ -668,19 +674,19 @@ def fig8_verification(df, path):
 
     if not rich:
         lines = [
-            "# Hình 8. Đối chiếu mô phỏng với giải tích theo node",
+            "# Figure 8. Simulated and analytical results by node",
             "",
-            "X tính bằng req/s, L tính bằng request (`L_IO` cho `M/M/inf`, `L_CPU` cho các node còn lại). "
-            "Xác suất và sai số tương đối tính bằng %.",
+            "X is measured in req/s and L in requests (`L_IO` for `M/M/inf`, `L_CPU` for the other nodes). "
+            "Probabilities and relative errors are percentages.",
             "",
-            "| Node | Seed (m) | X mô phỏng | X giải tích | δX (%) | P_block mô phỏng (%) | P_block giải tích (%) | δP_block (%) | L mô phỏng | L giải tích | δL (%) | Đạt < 5% |",
+            "| Node | Seeds (m) | Simulated X | Analytical X | δX (%) | Simulated P_block (%) | Analytical P_block (%) | δP_block (%) | Simulated L | Analytical L | δL (%) | Pass < 5% |",
             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |",
         ]
         n_pass = 0
         for r in work.itertuples():
             err = f"{100 * abs(r.Sim_Pblock - r.Ana_Pblock) / r.Ana_Pblock:.3g}" if r.Ana_Pblock > 0 else "—"
             flag = str(r.Pass_5pct).lower()
-            passed = {"true": "Đạt", "false": "Chưa đạt"}.get(flag, "—")
+            passed = {"true": "Pass", "false": "Fail"}.get(flag, "—")
             if flag == "true":
                 n_pass += 1
             lines.append(
@@ -691,20 +697,20 @@ def fig8_verification(df, path):
         max_ex, max_el = work["Err_X_pct"].max(), work["Err_L_pct"].max()
         lines.extend([
             "",
-            f"Tổng hợp: {n_pass}/{len(work)} cấu hình đạt cờ `Pass_5pct` (δX max = {max_ex:.3g}%, δL max = {max_el:.3g}%).",
+            f"{n_pass}/{len(work)} configurations meet the `Pass_5pct` criteria (maximum δX = {max_ex:.3g}%, maximum δL = {max_el:.3g}%).",
         ])
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return
 
     lines = [
-        "# Hình 8. Đối chiếu các trạm đơn với giải tích (Design.pdf, §9.4)",
+        "# Figure 8. Single-station simulation results and analytical predictions (Design.pdf, §9.4)",
         "",
-        "Mỗi dòng biểu diễn một mô hình ở một mức tải với `m` seed. "
-        "`X` tính bằng req/s, `W` bằng ms (`R` cho `M/M/inf`, `W_CPU` cho các trạm CPU). "
-        "`L` tính bằng request (`L_IO` cho `M/M/inf`, `L_CPU` cho các trạm CPU), `P_block` tính bằng %. "
-        "Cờ `Pass_5pct` yêu cầu đồng thời `δX < 5%`, `δW < 5%`, `δL < 5%` và sai lệch `P_block` đạt ngưỡng (`|ΔP_block| < 1` điểm % hoặc `δP_block < 5%`).",
+        "Each row represents one model at one load level across `m` seeds. "
+        "`X` is measured in req/s and `W` in ms (`R` for `M/M/inf`, `W_CPU` for CPU stations). "
+        "`L` is measured in requests (`L_IO` for `M/M/inf`, `L_CPU` for CPU stations), and `P_block` is a percentage. "
+        "The `Pass_5pct` flag requires `δX < 5%`, `δW < 5%`, `δL < 5%` and a blocking error within tolerance (`|ΔP_block| < 1` percentage point or `δP_block < 5%`).",
         "",
-        r"| Mô hình | Tải (γ req/s) | (c, K) | m | X mô phỏng [CI95] / Lý thuyết (δX%) | W mô phỏng [CI95] / Lý thuyết ms (δW%) | L mô phỏng [CI95] / Lý thuyết (δL%) | P_block mô phỏng [CI95] / Lý thuyết % (\|ΔP_b\| đ.%) | Kết quả |",
+        r"| Model | Load (γ req/s) | (c, K) | m | Simulated X [95% CI] / Theory (δX%) | Simulated W [95% CI] / Theory, ms (δW%) | Simulated L [95% CI] / Theory (δL%) | Simulated P_block [95% CI] / Theory, % (\|ΔP_b\| in percentage points) | Result |",
         "| --- | --- | :---: | ---: | --- | --- | --- | --- | :---: |",
     ]
     n_pass = 0
@@ -739,24 +745,24 @@ def fig8_verification(df, path):
         )
         lines.append(
             f"| {r.Model} | {lvl_txt} ({r.gamma:g}) | ({c_str}, {k_str}) | {r.n_seeds:g} "
-            f"| {x_cell} | {w_cell} | {l_cell} | {pb_cell} | {'Đạt' if flag else 'Chưa đạt'} |"
+            f"| {x_cell} | {w_cell} | {l_cell} | {pb_cell} | {'Pass' if flag else 'Fail'} |"
         )
 
     max_abs_pb = 100 * (work["Sim_Pblock"] - work["Ana_Pblock"]).abs().max()
     lines.extend([
         "",
-        f"**Tổng hợp {len(work)} cấu hình của {work['Model'].nunique()} mô hình.**",
-        f"- Đạt cờ sai số `Pass_5pct`: {n_pass}/{len(work)}. "
-        f"Sai số tương đối lớn nhất: X {work['Err_X_pct'].max():.3g}%, W {work['Err_W_pct'].max():.3g}%, "
-        f"L {work['Err_L_pct'].max():.3g}%. Sai số tuyệt đối P_block lớn nhất: {max_abs_pb:.3g} điểm phần trăm.",
-        f"- Số CI95 chứa nghiệm tính từ các cột trong CSV: X {in_ci['X']}/{len(work)}, "
+        f"**Results for {len(work)} configurations across {work['Model'].nunique()} models.**",
+        f"- {n_pass}/{len(work)} configurations meet the `Pass_5pct` criteria. "
+        f"Maximum relative errors are {work['Err_X_pct'].max():.3g}% for X, {work['Err_W_pct'].max():.3g}% for W and "
+        f"{work['Err_L_pct'].max():.3g}% for L. The largest absolute P_block error is {max_abs_pb:.3g} percentage points.",
+        f"- Counts of 95% CIs containing the analytical value from the CSV are X {in_ci['X']}/{len(work)}, "
         f"L {in_ci['L']}/{len(work)}, P_block {in_ci['Pblock']}/{len(work)}, W {in_ci['W']}/{len(work)}.",
     ])
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def sweeps(df, factor, *, omit=()):
-    """Chỉ nối các cấu hình giữ nguyên mọi tham số khác khi thay đổi factor."""
+    """Connect configurations only when all parameters except the factor under study match."""
     if df.empty:
         return []
     return [
@@ -767,7 +773,7 @@ def sweeps(df, factor, *, omit=()):
 
 
 def _e3_design_rows(frame):
-    """Điểm thuộc ma trận E3 trong bảng 9, Design.pdf (s, D tính bằng giây)."""
+    """Identify points in the E3 design matrix in Design.pdf, Table 9 (s and D in seconds)."""
     within = (
         np.isclose(frame.gamma, 160) & np.isclose(frame.K / frame.c, 100)
         & (frame.c.eq(8) | (frame.c.eq(1) & frame.arch.eq("shared")))
@@ -784,7 +790,7 @@ def _e3_design_rows(frame):
 
 
 def _service_sweeps(frame, factor):
-    """Ưu tiên lát cắt E3 có nhiều kiến trúc và mức thiết kế đo được nhất."""
+    """Prefer the E3 slice covering the most architectures and measured design levels."""
     other, baseline = ("D", 0.050) if factor == "s" else ("s", 0.001)
     candidates = []
     for level, block in _e3_design_rows(frame).groupby(other):
@@ -793,7 +799,7 @@ def _service_sweeps(frame, factor):
             systems = {(p.arch.iloc[0], p.c.iloc[0]) for _, p in parts}
             complete = {(p.arch.iloc[0], p.c.iloc[0]) for _, p in parts if p[factor].nunique() == 3}
             rank = (len(systems), len(complete), np.isclose(level, baseline))
-            title = f"lát cắt E3, λ = 160 req/s, {other} = {1000*level:g} ms ({len(systems)}/3 hệ)"
+            title = f"E3 slice, λ = 160 req/s, {other} = {1000*level:g} ms ({len(systems)}/3 systems)"
             candidates.append((rank, parts, title))
     if candidates:
         _, series, title = max(candidates, key=lambda item: item[0])
@@ -801,10 +807,10 @@ def _service_sweeps(frame, factor):
 
     series = sweeps(frame, factor)
     if not series:
-        raise ValueError(f"thiếu quét {factor} tại cùng λ và {other} (cần ít nhất hai mức)")
+        raise ValueError(f"at least two {factor} values at the same λ and {other} are required")
     loads = sorted({p.gamma.iloc[0] for _, p in series})
-    load = f"λ = {loads[0]:g} req/s" if len(loads) == 1 else "λ cố định theo từng đường"
-    return series, f"lát cắt hiện có, {load}"
+    load = f"λ = {loads[0]:g} req/s" if len(loads) == 1 else "λ fixed per curve"
+    return series, f"available sweep, {load}"
 
 
 def fig5_delay(df):
@@ -817,7 +823,7 @@ def fig5_delay(df):
         color, _ = system_style(part.iloc[0], i)
         curve(latency, part, "D", "R", name, xscale=1000, yscale=1000, color=color)
         shift = part.copy()
-        # D là hằng số tại mỗi cấu hình nên CI(R − D) = CI(R) − D.
+        # D is constant within each configuration, so CI(R − D) = CI(R) − D.
         for suffix in ("mean", "ci_low", "ci_high"):
             shift[f"R_{suffix}"] -= shift["D"]
         curve(offset, shift, "D", "R", name, xscale=1000, yscale=1000, color=color)
@@ -825,18 +831,18 @@ def fig5_delay(df):
             has_wcpu = True
             offset.plot(part["D"] * 1000, part["W_cpu_mean"] * 1000, ":", lw=1.4, color=color)
     d = pd.concat([part["D"] for _, part in series]) * 1000
-    latency.plot([d.min(), d.max()], [d.min(), d.max()], "--", color="0.4", label="Đường R = D")
+    latency.plot([d.min(), d.max()], [d.min(), d.max()], "--", color="0.4", label="R = D")
     if has_wcpu:
-        offset.plot([], [], ":", lw=1.4, color="0.35", label="W_CPU đo tại trạm (cùng màu)")
-    for ax, ylabel in [(latency, "Thời gian phản hồi R (ms)"), (offset, "Phần chênh R − D (ms)")]:
-        axis(ax, "Độ trễ I/O D (ms)", ylabel)
+        offset.plot([], [], ":", lw=1.4, color="0.35", label="Measured CPU residence time W_CPU (matching color)")
+    for ax, ylabel in [(latency, "Response time R (ms)"), (offset, "Difference R − D (ms)")]:
+        axis(ax, "I/O delay D (ms)", ylabel)
         legend(ax)
-    fig.suptitle(f"Hình 5. Thời gian phản hồi theo D và đối chiếu R − D với thời gian lưu tại CPU\n{load_desc}")
+    fig.suptitle(f"Figure 5. Response time by I/O delay D and comparison of R − D with CPU residence time\n{load_desc}")
     return fig
 
 
 def fig_loom_vs_bun(df):
-    """So sánh trực tiếp hàng chung (Spring Loom) với hàng riêng (Bun) trên cùng trục X, P_block, R."""
+    """Compare shared queues (Spring Loom) and partitioned queues (Bun) on common axes for X, P_block and R."""
     require(df, "arch", "c", "K", "gamma", "s", "D", "kappa")
     require_ci(df, "X", "Pblock", "R")
     matched = []
@@ -849,16 +855,16 @@ def fig_loom_vs_bun(df):
             sub_k = pd.concat([p for _, p in k_series], ignore_index=True)
             matched.append(((gamma, c, s, D), sub_k))
     if not matched:
-        raise ValueError("thiếu cặp cấu hình Loom (shared) và Bun (partitioned) cùng γ, c, s, D và ≥ 2 mức K")
+        raise ValueError("Loom (shared) and Bun (partitioned) must have matching γ, c, s and D for at least two K values")
     (gamma, c, s, D), sub = matched[0]
     discrete = (sub["K"] >= 10**9).any()
     levels = sorted({v if v < 10**9 else np.inf for v in sub["K"]}) if discrete else []
 
     fig, axes = plt.subplots(1, 3, figsize=(13.6, 4.7), layout="constrained")
     specs = [
-        ("X", "Thông lượng thành công X (req/s)", 1.0),
+        ("X", "Successful throughput X (req/s)", 1.0),
         ("Pblock", BLOCK, 100.0),
-        ("R", "Thời gian phản hồi trung bình R (ms)", 1000.0),
+        ("R", "Mean response time R (ms)", 1000.0),
     ]
     series = list(groups(sub, "K"))
     for ax, (metric, ylabel, scale) in zip(axes, specs):
@@ -876,22 +882,22 @@ def fig_loom_vs_bun(df):
                 mfc="white" if is_det else color, yscale=scale,
             )
         if metric == "X":
-            ax.axhline(gamma, color="0.4", ls=":", lw=1.1, label=f"Tải đến γ = {gamma:g}")
+            ax.axhline(gamma, color="0.4", ls=":", lw=1.1, label=f"Arrival rate γ = {gamma:g}")
         elif metric == "Pblock":
-            ax.axhline(1, color="0.35", ls=":", lw=1.2, label="Ngưỡng 1%")
+            ax.axhline(1, color="0.35", ls=":", lw=1.2, label="1% threshold")
         elif metric == "R" and 0 <= D <= 0.05:
-            ax.axhline(100, color="0.35", ls=":", lw=1.2, label="Ngưỡng 100 ms")
-        axis(ax, "Tổng sức chứa CPU K (request)", ylabel)
+            ax.axhline(100, color="0.35", ls=":", lw=1.2, label="100 ms threshold")
+        axis(ax, "Total CPU capacity K (requests)", ylabel)
         if discrete:
             capacity_ticks(ax, levels, ax.get_xlabel())
     handles, labels = axes[0].get_legend_handles_labels()
-    # Chỉ giữ các chuỗi hệ thống trong legend chung, còn đường ngưỡng gắn nhãn trực tiếp cạnh đường.
-    sys_h = [h for h, l in zip(handles, labels) if not l.startswith("Tải đến")]
-    sys_l = [l for l in labels if not l.startswith("Tải đến")]
+    # Keep system series in the shared legend and label the reference lines directly.
+    sys_h = [h for h, l in zip(handles, labels) if not l.startswith("Arrival rate")]
+    sys_l = [l for l in labels if not l.startswith("Arrival rate")]
     for ax, y_line, tag, dy, va in [
-        (axes[0], gamma, f"Tải γ = {gamma:g} req/s", -6, "top"),
-        (axes[1], 1.0, "Ngưỡng 1%", 5, "bottom"),
-        (axes[2], 100.0, "Ngưỡng 100 ms", -6, "top"),
+        (axes[0], gamma, f"Arrival rate γ = {gamma:g} req/s", -6, "top"),
+        (axes[1], 1.0, "1% threshold", 5, "bottom"),
+        (axes[2], 100.0, "100 ms threshold", -6, "top"),
     ]:
         if ax is axes[2] and not 0 <= D <= 0.05:
             continue
@@ -902,7 +908,7 @@ def fig_loom_vs_bun(df):
             bbox=dict(boxstyle="round,pad=0.16", fc="white", ec="none", alpha=0.84),
         )
     fig.suptitle(
-        f"So sánh trực tiếp Spring Loom và Bun theo sức chứa K (c={c:g}, γ={gamma:g} req/s, s={1000*s:g} ms, D={1000*D:g} ms, CI95)"
+        f"Spring Loom and Bun by capacity K (c={c:g}, γ={gamma:g} req/s, s={1000*s:g} ms, D={1000*D:g} ms, 95% CI)"
     )
     fig.legend(sys_h, sys_l, loc="outside lower center", ncol=min(4, len(sys_l)), fontsize=8.2, framealpha=0.95)
     return fig
@@ -913,13 +919,13 @@ def fig_kappa(df):
     require_ci(df, "X")
     series = sweeps(df[df["arch"] == "partitioned"], "kappa")
     if not series:
-        raise ValueError("cần ít nhất hai mức κ của Bun ở cùng cấu hình và tải γ")
+        raise ValueError("at least two Bun κ values are required at the same load γ and under otherwise identical conditions")
     has_pb = {"Pblock_mean", "Pblock_ci_low", "Pblock_ci_high"} <= set(df)
     ncols = 2 if has_pb else 1
     fig, axes = plt.subplots(1, ncols, figsize=(5.9 * ncols, 4.8), squeeze=False, layout="constrained")
     ax_x = axes[0, 0]
 
-    # Tìm mốc đối chứng Spring Loom (shared, κ=1) có cùng (γ, c, K, s, D) nếu có trong tệp e3.
+    # Look for a Spring Loom baseline (shared queue, κ=1) with matching (γ, c, K, s, D) in e3.
     ref_row = series[0][1].iloc[0]
     loom_ref = df[
         (df["arch"] == "shared")
@@ -935,16 +941,16 @@ def fig_kappa(df):
         curve(ax_x, part, "kappa", "X", name, color=color)
         ax_x.plot(
             part["kappa"], part.apply(capacity, axis=1), "--", color=color,
-            label="Trần N/(κ·s)" if i == 0 else "_nolegend_",
+            label="Capacity N/(κ·s)" if i == 0 else "_nolegend_",
         )
         if i == 0:
             ax_x.axhline(part["gamma"].iloc[0], ls=":", color="0.45", lw=1.1,
-                         label=f"Tải đến γ = {part['gamma'].iloc[0]:g} req/s")
+                         label=f"Arrival rate γ = {part['gamma'].iloc[0]:g} req/s")
     if not loom_ref.empty:
         lr = loom_ref.iloc[0]
         ax_x.axhline(lr["X_mean"], ls="-.", color=COLORS["loom"], lw=1.4,
-                     label=f"Loom hàng chung (κ=1): {lr['X_mean']:.0f} req/s")
-    axis(ax_x, "Hệ số chi phí CPU κ (không thứ nguyên)", "Thông lượng thành công X (req/s)")
+                     label=f"Loom shared queue (κ=1), {lr['X_mean']:.0f} req/s")
+    axis(ax_x, "CPU overhead factor κ (dimensionless)", "Successful throughput X (req/s)")
     legend(ax_x)
 
     if has_pb:
@@ -955,12 +961,12 @@ def fig_kappa(df):
         if not loom_ref.empty and "Pblock_mean" in loom_ref:
             lr = loom_ref.iloc[0]
             ax_p.axhline(100 * lr["Pblock_mean"], ls="-.", color=COLORS["loom"], lw=1.4,
-                         label=f"Loom hàng chung (κ=1): {100 * lr['Pblock_mean']:.2f}%")
-        ax_p.axhline(1, ls=":", color="0.35", lw=1.2, label="Ngưỡng 1%")
-        axis(ax_p, "Hệ số chi phí CPU κ (không thứ nguyên)", BLOCK)
+                         label=f"Loom shared queue (κ=1), {100 * lr['Pblock_mean']:.2f}%")
+        ax_p.axhline(1, ls=":", color="0.35", lw=1.2, label="1% threshold")
+        axis(ax_p, "CPU overhead factor κ (dimensionless)", BLOCK)
         legend(ax_p)
 
-    fig.suptitle("Độ nhạy của Bun theo hệ số chi phí đồng bộ κ và mốc đối chứng Loom (CI95)")
+    fig.suptitle("Bun sensitivity to synchronization overhead κ with Loom as the baseline (95% CI)")
     return fig
 
 
@@ -971,8 +977,8 @@ def fig_service(df):
 
     has_pb = {"Pblock_mean", "Pblock_ci_low", "Pblock_ci_high"} <= set(df)
     specs = [
-        ("X", "Thông lượng thành công X (req/s)", 1.0),
-        ("Wq", "Thời gian chờ hàng CPU W_q (ms)", 1000.0),
+        ("X", "Successful throughput X (req/s)", 1.0),
+        ("Wq", "CPU queue waiting time W_q (ms)", 1000.0),
     ]
     if has_pb:
         specs.append(("Pblock", BLOCK, 100.0))
@@ -986,12 +992,12 @@ def fig_service(df):
                 r0 = part.iloc[0]
                 eff_k = r0["kappa"] if r0["arch"] == "partitioned" else 1.0
                 ax.plot(1000 * s_grid, r0["c"] / (eff_k * s_grid), "--", lw=1.0, alpha=0.65, color=color,
-                        label="Trần c/(κ·s)" if i == 0 else "_nolegend_")
+                        label="Capacity c/(κ·s)" if i == 0 else "_nolegend_")
         if metric == "Pblock":
-            ax.axhline(1, ls=":", color="0.35", lw=1.2, label="Ngưỡng 1%")
-        axis(ax, "Thời gian phục vụ CPU s (ms)", unit)
+            ax.axhline(1, ls=":", color="0.35", lw=1.2, label="1% threshold")
+        axis(ax, "CPU service time s (ms)", unit)
         legend(ax)
-    fig.suptitle(f"Độ nhạy theo thời gian phục vụ CPU s (CI95)\n{load_desc}")
+    fig.suptitle(f"Sensitivity to CPU service time s (95% CI)\n{load_desc}")
     return fig
 
 
@@ -1002,7 +1008,7 @@ def fig_cores(df):
     work["_rho"] = (work["gamma"] / work.apply(capacity, axis=1)).round(8)
     work["_q"] = (work["K"] / work["c"]).mask(work["K"] >= 10**9, np.inf)
 
-    # E4 của Design.pdf giữ ρ_ref; dữ liệu tệp e2 hiện có quét c tại cùng λ và K.
+    # Design E4 in Design.pdf holds ρ_ref constant. The e2 dataset also includes a sweep of c at fixed λ and K.
     series, mode_desc = [], ""
     sub = work[np.isclose(work["_rho"], 0.95) & np.isclose(work.D, 0.050)
                & np.isclose(work.s, 0.001) & work.dist_cpu.eq("exp")
@@ -1012,27 +1018,27 @@ def fig_cores(df):
             q_str = "∞" if np.isinf(q) else f"{q:g}"
             series.append((f"{name}, K/c={q_str}", part))
     if series:
-        mode_desc = "ρ_ref = 0,95 (tải λ điều chỉnh theo c)"
+        mode_desc = "ρ_ref = 0.95 (λ varies with c)"
 
     if not series:
         cand = sweeps(df, "c")
         if cand:
             series = cand
             conditions = {(p.K.iloc[0], p.gamma.iloc[0]) for _, p in series}
-            mode_desc = "λ và K cố định trên từng đường"
+            mode_desc = "fixed λ and K per curve"
             if len(conditions) == 1:
                 k0, g0 = conditions.pop()
                 k_str = "∞" if k0 >= 10**9 else f"{k0:g}"
-                mode_desc = f"λ = {g0:g} req/s, K = {k_str} (lát cắt hiện có)"
+                mode_desc = f"λ = {g0:g} req/s, K = {k_str} (available sweep)"
 
     if not series:
-        raise ValueError("thiếu quét c (cần ≥ 2 mức core ở cùng điều kiện đối chứng)")
+        raise ValueError("core count sensitivity requires at least two c values under matching conditions")
 
     has_r = {"R_mean", "R_ci_low", "R_ci_high"} <= set(df)
-    specs = [("X", "Thông lượng thành công X (req/s)", 1.0)]
+    specs = [("X", "Successful throughput X (req/s)", 1.0)]
     if has_r:
-        specs.append(("R", "Thời gian phản hồi R (ms)", 1000.0))
-    specs.append(("U", "Hiệu suất CPU U (%)", 100.0))
+        specs.append(("R", "Response time R (ms)", 1000.0))
+    specs.append(("U", "CPU utilization U (%)", 100.0))
 
     fig, axes = plt.subplots(1, len(specs), figsize=(4.5 * len(specs), 4.7), layout="constrained")
     for ax, (metric, unit, scale) in zip(np.atleast_1d(axes), specs):
@@ -1042,12 +1048,12 @@ def fig_cores(df):
             curve(ax, part, "c", metric, name, yscale=scale, color=color)
         if metric == "X" and pd.concat([p.gamma for _, p in series]).nunique() == 1:
             g0 = series[0][1]["gamma"].iloc[0]
-            ax.axhline(g0, ls=":", color="0.4", lw=1.1, label=f"Tải đến γ = {g0:g} req/s")
+            ax.axhline(g0, ls=":", color="0.4", lw=1.1, label=f"Arrival rate γ = {g0:g} req/s")
         elif metric == "R" and all(part.D.between(0, 0.05).all() for _, part in series):
-            ax.axhline(100, ls="--", color="0.35", lw=1.1, label="Ngưỡng 100 ms")
-        axis(ax, "Số core / worker c", unit)
+            ax.axhline(100, ls="--", color="0.35", lw=1.1, label="100 ms threshold")
+        axis(ax, "Number of cores / workers c", unit)
         legend(ax)
-    fig.suptitle(f"Độ nhạy theo số core c tại {mode_desc} (CI95)")
+    fig.suptitle(f"Sensitivity to core count c at {mode_desc} (95% CI)")
     return fig
 
 
@@ -1057,10 +1063,10 @@ def fig7_closed(df):
     require_ci(closed, "Pblock")
     has_err = "XRLittle_mean" in closed and closed["XRLittle_mean"].notna().any()
     little = "X·(R + z)" if "think_time" in closed and closed.think_time.ne(0).any() else "X·R"
-    panels = [("XR", "Chu kỳ thành công (trong server)", "X·R (kết nối)")]
+    panels = [("XR", "Successful cycles (in the server)", "X·R (connections)")]
     if has_err:
-        panels.append(("XRLittle", "Tính cả chu kỳ lỗi (toàn hệ kín)", little + " + X_err·t_err (kết nối)"))
-    panels.append(("Pblock", "Tỉ lệ yêu cầu bị từ chối", "Tỉ lệ lỗi (%)"))
+        panels.append(("XRLittle", "Including failed cycles (whole closed system)", little + " + X_err·t_err (connections)"))
+    panels.append(("Pblock", "Fraction of requests rejected", "Rejection rate (%)"))
 
     fig, axes = plt.subplots(1, len(panels), figsize=(4.8 * len(panels), 5.0), layout="constrained")
     series = list(groups(closed, "closed_C"))
@@ -1078,22 +1084,22 @@ def fig7_closed(df):
                 mfc="white" if is_inf else color, yscale=100 if reject else 1,
             )
         if reject:
-            ax.axhline(1, color="0.35", linestyle=":", lw=1.2, label="Ngưỡng 1%")
+            ax.axhline(1, color="0.35", linestyle=":", lw=1.2, label="1% threshold")
         else:
-            ax.plot(limits, limits, ":", color="0.30", lw=1.3, label="Đường y = C")
-        axis(ax, "Số kết nối đồng thời C", ylabel)
+            ax.plot(limits, limits, ":", color="0.30", lw=1.3, label="y = C")
+        axis(ax, "Concurrent connections C", ylabel)
         ax.set_title(title)
         legend(ax, fontsize=7.5)
 
-    title = "Hình 7. Định luật Little và tỉ lệ lỗi ở hệ kín (closed-loop)"
+    title = "Figure 7. Little's law and the rejection rate in a closed system"
     notes = []
     if "XR_ci_low" in closed and closed["XR_ci_low"].notna().all():
-        notes.append("CI95 tính trực tiếp từ tích trên từng seed")
+        notes.append("95% CIs from per-seed products")
     else:
-        notes.append("X·R tính từ hai trung bình (CI95 của tích cần dữ liệu từng seed)")
+        notes.append("X·R uses the product of two means. A 95% CI for the product requires per-seed data.")
     if has_err:
         max_dev = float((100 * (closed["XRLittle_mean"] - closed["closed_C"]).abs() / closed["closed_C"]).max())
-        notes.append(f"sai lệch Little tối đa {max_dev:.2f}% trên {len(closed)} cấu hình")
+        notes.append(f"maximum deviation from Little's law of {max_dev:.2f}% across {len(closed)} configurations")
     if notes:
         title += "\n(" + "; ".join(notes) + ")"
     fig.suptitle(title)
@@ -1104,7 +1110,7 @@ def special_scenario(df, case, factor, metrics):
     require(df, factor, "scenario", "arch", "c", "K", "gamma")
     part = df[df[factor] > 0].sort_values(["gamma", "c", "arch", "K", factor, "scenario"])
     if part.empty:
-        raise ValueError(f"thiếu cấu hình {case} ({factor} > 0)")
+        raise ValueError(f"missing {case} configurations ({factor} > 0)")
     require_ci(part, *(metric for metric, _, _, _ in metrics))
 
     labels, colors = [], []
@@ -1113,7 +1119,7 @@ def special_scenario(df, case, factor, metrics):
         if row.arch == "partitioned" and hasattr(row, "kappa"):
             name += f" (κ={row.kappa:g})"
         condition = (
-            f"Backend {row.backend_limit:g} chỗ" if case == "S8" else f"CPU dài {100 * row.heavy_prob:g}%"
+            f"Backend limit {row.backend_limit:g}" if case == "S8" else f"Long CPU requests {100 * row.heavy_prob:g}%"
         )
         labels.append(f"{name} · c={row.c:g}\nK={row.K:g} · γ={row.gamma:g} req/s\n{condition}")
         colors.append(system_style(row, i)[0])
@@ -1131,10 +1137,10 @@ def special_scenario(df, case, factor, metrics):
                 f"{m:.2f}{unit}", xy=(xi, hi), xytext=(0, 6), textcoords="offset points",
                 ha="center", va="bottom", fontsize=8.2, color="0.2",
             )
-        ax.errorbar([], [], yerr=[[]], fmt="o", color="0.3", capsize=4, label="Mô phỏng (CI95)")
+        ax.errorbar([], [], yerr=[[]], fmt="o", color="0.3", capsize=4, label="Simulation (95% CI)")
         show_limit = metric == "Pblock" or ("D" in part and part.D.between(0, 0.05).all())
         if show_limit:
-            ax.axhline(limit, color="0.35", linestyle="--", lw=1.1, label=f"Ngưỡng {limit:g}{unit}")
+            ax.axhline(limit, color="0.35", linestyle="--", lw=1.1, label=f"{limit:g}{unit} threshold")
         ax.set_xticks(x, labels, fontsize=8.5)
         ax.set_xlim(-0.5, len(x) - 0.5)
         ymax = float(np.nanmax(high))
@@ -1143,7 +1149,7 @@ def special_scenario(df, case, factor, metrics):
             ymax, ymin = max(ymax, limit), min(ymin, limit)
         pad = max(0.14 * (ymax - ymin), 0.1 * ymax, 1.0)
         ax.set_ylim(max(0.0, ymin - 0.12 * pad), ymax + pad)
-        axis(ax, "Cấu hình đo", ylabel)
+        axis(ax, "Measured configuration", ylabel)
         legend(ax)
     return fig
 
@@ -1152,11 +1158,11 @@ def fig_s8(df):
     fig = special_scenario(
         df, "S8", "backend_limit",
         [
-            ("Pblock", "Xác suất từ chối toàn hệ thống (%)", 100, 1),
-            ("R", "Thời gian phản hồi trung bình (ms)", 1000, 100),
+            ("Pblock", "System-wide blocking probability (%)", 100, 1),
+            ("R", "Mean response time (ms)", 1000, 100),
         ],
     )
-    fig.suptitle("S8. Ảnh hưởng của giới hạn kết nối tại backend (CI95)")
+    fig.suptitle("S8. Effect of the backend connection limit (95% CI)")
     return fig
 
 
@@ -1164,16 +1170,16 @@ def fig_s10(df):
     fig = special_scenario(
         df, "S10", "heavy_prob",
         [
-            ("R", "Thời gian phản hồi trung bình (ms)", 1000, 100),
-            ("p99", "Phân vị p99 của thời gian phản hồi (ms)", 1000, 300),
+            ("R", "Mean response time (ms)", 1000, 100),
+            ("p99", "99th percentile of response time (ms)", 1000, 300),
         ],
     )
-    fig.suptitle("S10. Ảnh hưởng của request CPU dài lên độ trễ (CI95)")
+    fig.suptitle("S10. Effect of long CPU requests on latency (95% CI)")
     return fig
 
 
 def _analysis_groups(frame, factor, *, omit=()):
-    """Bỏ nhóm trùng lặp mơ hồ tại cùng trục factor, giữ các cấu hình độc lập."""
+    """Skip groups with duplicate observations at the same factor level."""
     keys = [k for k in PARAMS if k in frame and k != factor and k not in omit]
     duplicate = frame.duplicated([*keys, factor], keep=False)
     if duplicate.any():
@@ -1184,13 +1190,13 @@ def _analysis_groups(frame, factor, *, omit=()):
 
 
 def _consistency_checks(data, raw):
-    """Kiểm tra nhất quán: Định luật Little, U vs X·s_eff/c, trần X_max và cận dưới CI95."""
+    """Check Little's law, CPU utilization, the throughput ceiling and lower confidence bounds."""
     lines = [
-        "## Kiểm tra nhất quán theo định luật Little, mức sử dụng CPU và trần thông lượng",
+        "## Little's law, CPU utilization and the throughput ceiling",
         "",
-        "Kiểm tra các cấu hình phân biệt của từng CSV: open-loop đối chiếu `L_CPU ≈ X·W_CPU`, `L_IO ≈ X·D`, "
-        "`L_sys ≈ X·R` và `U ≈ X·s_eff/c` (ngưỡng kiểm tra 3%, loại các cấu hình có `backend_limit` hoặc `heavy_prob`); "
-        "closed-loop đối chiếu `X·R + X_err·t_err ≈ C` (kèm CI95 theo từng seed nếu có) và điều kiện vật lý `X ≤ X_max`.",
+        "Each CSV is checked once per distinct configuration. Open-loop checks compare `L_CPU ≈ X·W_CPU`, `L_IO ≈ X·D`, "
+        "`L_sys ≈ X·R` and `U ≈ X·s_eff/c` with a 3% tolerance, excluding finite backends and heavy-request mixtures. "
+        "Closed-loop checks compare `X·R + X_err·t_err ≈ C` and test the physical limit `X ≤ X_max`, using 95% confidence intervals across seeds when available.",
         "",
     ]
     open_rows = []
@@ -1213,17 +1219,17 @@ def _consistency_checks(data, raw):
             valid = sub[sub["L_cpu_mean"] > 0]
             if not valid.empty:
                 dev = 100 * (valid["L_cpu_mean"] - valid["X_mean"] * valid["W_cpu_mean"]).abs() / valid["L_cpu_mean"]
-                checks.append(("Little CPU", len(dev), dev.max(), int((dev <= 3.0).sum())))
+                checks.append(("Little's law for the CPU", len(dev), dev.max(), int((dev <= 3.0).sum())))
         if {"L_io_mean", "X_mean", "D"} <= set(sub):
             valid = sub[(sub["D"] > 0) & (sub["L_io_mean"] > 0)]
             if not valid.empty:
                 dev = 100 * (valid["L_io_mean"] - valid["X_mean"] * valid["D"]).abs() / valid["L_io_mean"]
-                checks.append(("Little I/O", len(dev), dev.max(), int((dev <= 3.0).sum())))
+                checks.append(("Little's law for I/O", len(dev), dev.max(), int((dev <= 3.0).sum())))
         if {"L_sys_mean", "X_mean", "R_mean"} <= set(sub):
             valid = sub[sub["L_sys_mean"] > 0]
             if not valid.empty:
                 dev = 100 * (valid["L_sys_mean"] - valid["X_mean"] * valid["R_mean"]).abs() / valid["L_sys_mean"]
-                checks.append(("Little hệ thống", len(dev), dev.max(), int((dev <= 3.0).sum())))
+                checks.append(("Little's law for the system", len(dev), dev.max(), int((dev <= 3.0).sum())))
         if {"U_mean", "X_mean", "c", "s", "kappa"} <= set(sub):
             valid = sub[sub["U_mean"] > 0]
             if not valid.empty:
@@ -1245,17 +1251,17 @@ def _consistency_checks(data, raw):
             r_sub = r_sub[r_sub["L_sys"] > 0]
             if not r_sub.empty:
                 s_dev = 100 * (r_sub["L_sys"] - r_sub["X"] * r_sub["R"]).abs() / r_sub["L_sys"]
-                seed_notes.append(f"`{key}` ({int((s_dev <= 3.0).sum())}/{len(s_dev)} lượt, max `{s_dev.max():.3g}%`)")
+                seed_notes.append(f"`{key}` ({int((s_dev <= 3.0).sum())}/{len(s_dev)} runs within tolerance, max deviation `{s_dev.max():.3g}%`)")
 
     if open_rows:
         lines += [
-            "| Tệp open-loop | Kiểm tra | n cấu hình phân biệt | Lệch max (%) | Đạt ≤ 3% |",
+            "| Open-loop dataset | Check | Distinct configurations | Max deviation (%) | Within 3% |",
             "|---|---|---:|---:|---:|",
             *open_rows,
             "",
         ]
     if seed_notes:
-        lines.append("- Kiểm tra Little hệ thống (`L_sys ≈ X·R`) trên từng lượt seed độc lập: " + ", ".join(seed_notes) + ".")
+        lines.append("- Independent runs meeting the system-wide Little's law check (`L_sys ≈ X·R`) by dataset — " + ", ".join(seed_notes) + ".")
 
     # S8 invariant: L_io <= backend_limit
     e5 = data.get("e5", pd.DataFrame())
@@ -1264,8 +1270,8 @@ def _consistency_checks(data, raw):
         if not s8.empty:
             ok_s8 = (s8["L_io_mean"] <= s8["backend_limit"]).all()
             lines.append(
-                f"- Kịch bản S8 (`backend_limit` hữu hạn): `L_io_mean` tối đa = {s8['L_io_mean'].max():.2f} "
-                f"≤ giới hạn {s8['backend_limit'].min():g} ({'đạt' if ok_s8 else 'vi phạm'})."
+                f"- In S8, the maximum `L_io_mean` is {s8['L_io_mean'].max():.2f} "
+                f"against a backend limit of {s8['backend_limit'].min():g} ({'pass' if ok_s8 else 'fail'})."
             )
 
     # Closed-loop Little check and physical X <= X_max check
@@ -1283,17 +1289,17 @@ def _consistency_checks(data, raw):
             n_ok = len(cl) - len(anomalies)
             max_abs_dev = float(cl["dev_pct"].abs().max())
             lines.append(
-                f"- Hệ kín (thiết kế E2, tệp e4_closed_loop.csv): `{n_ok}/{len(cl)}` cấu hình đạt đồng thời Little ≤ 3% "
-                f"(sai lệch tuyệt đối tối đa `{max_abs_dev:.3g}%`) và tiêu chí thông lượng (trung bình ≤ 1,03·X_max, cận dưới CI95 ≤ X_max khi có CI)."
+                f"- In the closed-loop experiment (design E2, e4_closed_loop.csv), `{n_ok}/{len(cl)}` configurations satisfy both Little's law within 3% "
+                f"(maximum absolute deviation `{max_abs_dev:.3g}%`) and the throughput criteria (mean ≤ 1.03·X_max and lower 95% confidence bound ≤ X_max when available)."
             )
             if not anomalies.empty:
                 lines += [
                     "",
-                    "| Cấu hình hệ kín cần kiểm tra | C | X đo / X_max (req/s) | X·R + X_err·t_err | Lệch Little (%) | Ghi chú |",
+                    "| Closed-loop configuration to review | C | Measured X / X_max (req/s) | X·R + X_err·t_err | Deviation from Little's law (%) | Finding |",
                     "|---|---:|---:|---:|---:|---|",
                 ]
                 for r in anomalies.itertuples():
-                    note = "X vượt trần vật lý" if r.over_cap else "Lệch Little > 3%"
+                    note = "X exceeds the physical ceiling" if r.over_cap else "Deviation from Little's law exceeds 3%"
                     lines.append(
                         f"| {r.scenario} | {r.closed_C:g} | {r.X_mean:.1f} / {r.X_max:g} "
                         f"| {r.XRLittle_mean:.1f} | {r.dev_pct:+.2f}% | {note} |"
@@ -1308,29 +1314,29 @@ def _consistency_checks(data, raw):
         for m in NON_NEGATIVE:
             col = f"{m}_ci_low"
             if col in df and (df[col] < 0).any():
-                neg_notes.append(f"{key}.{m} ({int((df[col] < 0).sum())} dòng, min={df[col].min():.3g})")
+                neg_notes.append(f"{key}.{m} (row count {int((df[col] < 0).sum())}, min={df[col].min():.3g})")
     if neg_notes:
         lines.append(
-            "- Cận dưới CI95 đối xứng âm (do biến không âm rất gần 0): " + "; ".join(neg_notes) + "."
+            "- These nonnegative metrics have symmetric 95% confidence intervals extending below zero because their means are close to zero — " + ", ".join(neg_notes) + "."
         )
     return lines
 
 
 def _sensitivity(data):
-    """Xếp hạng biên độ (max − min) trong các lát cắt chỉ thay đổi đúng một yếu tố."""
+    """Rank factors by the range (max − min) across controlled sweeps."""
     lines = [
-        "## Xếp hạng độ nhạy theo các lát cắt đã chạy",
+        "## Sensitivity rankings across the measured sweeps",
         "",
-        "Với mỗi chỉ số, xếp theo biên độ lớn nhất (`max − min`) trong từng lát cắt có đối chứng "
-        "của CSV. Khi quét s hoặc D, giữ tải đến tuyệt đối cố định, ưu tiên lưới E3 ở 160 req/s. "
-        "Khi quét c, ưu tiên so theo ρ_ref = 0,95 và cùng K/core nếu có, kế tiếp dùng cùng γ, K. "
-        "Thứ hạng phụ thuộc vào các mức tham số khảo sát.",
+        "For each metric, factors are ranked by the largest range (`max − min`) observed in a controlled sweep. "
+        "Sweeps of s or D hold the arrival rate fixed and use the E3 grid at 160 req/s when available. "
+        "Sweeps of c use ρ_ref = 0.95 and equal K per core when possible, then fall back to fixed γ and K. "
+        "Rankings depend on the parameter levels tested.",
     ]
     sweep_plan = {"e1": ["gamma"], "e2": ["K", "c"], "e3": ["kappa", "D", "s", "c"], "e4": ["closed_C"]}
     names = {"gamma": "γ", "K": "K", "c": "c", "kappa": "κ", "D": "D", "s": "s", "closed_C": "C"}
     responses = {
-        "X": (1, "req/s"), "R": (1000, "ms"), "Pblock": (100, "điểm %"),
-        "Wq": (1000, "ms"), "U": (100, "điểm %"),
+        "X": (1, "req/s"), "R": (1000, "ms"), "Pblock": (100, "percentage points"),
+        "Wq": (1000, "ms"), "U": (100, "percentage points"),
     }
     ranges = {m: {} for m in responses}
     for key, factors in sweep_plan.items():
@@ -1383,30 +1389,30 @@ def _sensitivity(data):
         order = sorted(ranges[metric].items(), key=lambda item: -item[1])
         lines.append(
             f"- {metric} ({unit}) — "
-            + (", ".join(f"{names[k]} {v:.4g}" for k, v in order) or "chưa có lát cắt đủ mức.")
+            + (", ".join(f"{names[k]} {v:.4g}" for k, v in order) or "no sweep has enough levels.")
         )
     available = set().union(*(set(v) for v in ranges.values()))
     missing = [names[k] for k in names if k not in available]
     if missing:
-        lines.append("Chưa xếp hạng được " + ", ".join(missing) + " do thiếu quét có đối chứng.")
+        lines.append("Controlled sweeps are missing for " + ", ".join(missing) + ", so these factors have no rank.")
     return lines
 
 
 def _paired_statistics(loom, bun, metric, scale):
-    """Ước lượng chênh lệch trên những seed xuất hiện ở cả hai cấu hình."""
+    """Estimate differences using the seeds shared by both configurations."""
     paired = loom[["seed", metric]].merge(
         bun[["seed", metric]], on="seed", suffixes=("_loom", "_bun"), validate="one_to_one"
     ).replace([np.inf, -np.inf], np.nan).dropna()
     n = len(paired)
     if n < 2:
-        return f"{n} cặp seed, chưa đủ để tính CI95 hoặc kiểm định ghép cặp."
+        return f"The number of matched seed pairs is {n}. At least two are required for a 95% confidence interval or a paired test."
     a = paired[f"{metric}_loom"].to_numpy(dtype=float) * scale
     b = paired[f"{metric}_bun"].to_numpy(dtype=float) * scale
     differences = a - b
     delta = differences.mean()
     resolution = 8 * np.finfo(float).eps * max(np.abs(a).max(), np.abs(b).max())
     if np.ptp(differences) <= resolution:
-        return f"Δ={delta:+.4g}, n={n}, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định."
+        return f"Δ={delta:+.4g}, n={n}. Paired differences are constant to numerical precision, so p_pair and d_z are undefined."
     mean, sd, lo, hi = mean_ci(differences)
     p = stats.ttest_1samp(differences, popmean=0.0).pvalue
     return f"Δ={mean:+.4g} [{lo:+.4g}, {hi:+.4g}], n={n}, p_pair={p:.3g}, d_z={mean/sd:.3g}"
@@ -1414,11 +1420,11 @@ def _paired_statistics(loom, bun, metric, scale):
 
 def _compare_architectures(data, raw):
     lines = [
-        "## So sánh Spring Loom với Bun",
+        "## Spring Loom and Bun",
         "",
-        "Đối chiếu cùng tải, số worker, sức chứa, thời gian CPU và I/O, phân phối phục vụ. "
-        "Với κ = 1, hai kiến trúc có cùng năng lực CPU danh nghĩa. Với κ > 1, so sánh còn bao gồm "
-        "giả định thời gian CPU của Bun tăng theo κ.",
+        "Each comparison matches the arrival rate, worker count, capacity, CPU and I/O times, and service-time distribution. "
+        "At κ = 1, the two architectures have the same nominal CPU capacity. At κ > 1, the comparison also includes "
+        "the assumed increase in Bun's CPU service time by a factor of κ.",
         "",
     ]
     keys = [
@@ -1426,7 +1432,7 @@ def _compare_architectures(data, raw):
         "heavy_prob", "dist_io", "routing", "heavy_mult", "think_time", "t_err",
     ]
     head = [
-        "| Tệp / điều kiện | κ Bun | Chỉ số | Loom [CI95] | Bun [CI95] | So sánh thống kê |",
+        "| Dataset and conditions | Bun κ | Metric | Loom [95% CI] | Bun [95% CI] | Paired comparison |",
         "|---|---:|---|---:|---:|---|",
     ]
     rows = []
@@ -1469,7 +1475,7 @@ def _compare_architectures(data, raw):
                     else:
                         values = [f"{r[col] * scale:.4g}" for r in (loom, bun)]
 
-                    decision = "Chỉ có trung bình hoặc CI từng hệ; thiếu dữ liệu ghép cặp theo seed."
+                    decision = "Only per-system means or confidence intervals are available. The paired comparison requires results by seed."
                     if len(samples) == 2 and all(metric in r for r in samples):
                         decision = _paired_statistics(samples[0], samples[1], metric, scale)
                     desc = (
@@ -1482,25 +1488,25 @@ def _compare_architectures(data, raw):
                         f"| {desc} | {bun.kappa:g} | {metric} ({unit}) | {values[0]} | {values[1]} | {decision} |"
                     )
     if not rows:
-        return lines + ["Chưa có cặp cấu hình đủ thông tin."]
+        return lines + ["No pair of configurations has enough information for comparison."]
     footnote = (
-        "Δ là chênh lệch trung bình Loom − Bun theo seed, kèm CI95 Student của hiệu số. "
-        "p_pair là kiểm định t hai phía cho hiệu số trung bình bằng 0. "
-        "d_z là Δ chia độ lệch chuẩn mẫu của hiệu số. Các p-value chỉ xét từng phép so sánh."
+        "Δ is the mean paired difference (Loom − Bun) across seeds, with a 95% Student's t confidence interval. "
+        "p_pair is the two-sided t-test p-value for a mean difference of zero. "
+        "d_z is Δ divided by the sample standard deviation of the differences. Each p-value applies to one comparison."
     )
     return lines + head + rows + ["", footnote]
 
 
 def _factorial(frame):
-    lines = ["## E6 — ANOVA cho thiết kế giai thừa 2³", ""]
+    lines = ["## E6 — ANOVA for the 2³ factorial design", ""]
     if frame is None or frame.empty:
         return lines + [
-            "Design.pdf, bảng 9–10 yêu cầu tám tổ hợp ρ_ref ∈ {0,7; 1,1}, K/core ∈ {10; 100}, c ∈ {1; 8}. "
-            "Thiếu dữ liệu E6 cho thiết kế giai thừa này; chưa ước lượng được tác động chính và tương tác."
+            "Tables 9 and 10 of Design.pdf specify eight combinations of ρ_ref ∈ {0.7, 1.1}, K/core ∈ {10, 100} and c ∈ {1, 8}. "
+            "The E6 data needed to estimate main effects and interactions are missing."
         ]
     f = frame.copy()
     if "c" not in f:
-        return lines + ["Thiếu c trong E6."]
+        return lines + ["The E6 data are missing c."]
     if "rho_ref" not in f:
         if "level" in f:
             f["rho_ref"] = f.level
@@ -1510,7 +1516,7 @@ def _factorial(frame):
         f["K_per_core"] = f.K / f.c
     axes = ["rho_ref", "K_per_core", "c"]
     if not set(axes) <= set(f):
-        return lines + ["Thiếu ρ_ref hoặc K/core trong E6."]
+        return lines + ["The E6 data are missing ρ_ref or K/core."]
     for col, target in {"arch": "shared", "dist_cpu": "exp", "closed_C": 0, "heavy_prob": 0}.items():
         if col in f:
             f = f[f[col] == target]
@@ -1525,10 +1531,10 @@ def _factorial(frame):
     f = f.set_index(axes)
     f = f[f.index.isin(cells)]
     if len(f.index.unique()) != 8:
-        return lines + ["Thiếu ít nhất một trong tám ô (ρ_ref, K/core, c) theo bảng 9 của Design.pdf; chưa thể tính ANOVA."]
+        return lines + ["ANOVA requires all eight (ρ_ref, K/core, c) cells from Table 9 of Design.pdf. At least one cell is missing."]
     lines += [
-        "Các hiệu ứng là tương phản hai mức, với phương sai sai số gộp từ các seed trong từng ô.", "",
-        "| Chỉ số | Hiệu ứng | df1 | df2 | F | p |", "|---|---|---:|---:|---:|---:|",
+        "Effects are two-level contrasts. The error variance pools variation across seeds within each cell.", "",
+        "| Metric | Effect | df1 | df2 | F | p |", "|---|---|---:|---:|---:|---:|",
     ]
     signs = np.array([[-1 if x == pair[0] else 1 for x, pair in zip(point, levels)] for point in cells])
     completed = 0
@@ -1556,47 +1562,47 @@ def _factorial(frame):
             name = " × ".join(("ρ_ref", "K/core", "c")[i] for i in bits)
             lines.append(f"| {metric} | {name} | 1 | {df:g} | {test:.4g} | {stats.f.sf(test, 1, df):.4g} |")
         completed += 1
-    return lines if completed else lines[:-4] + ["Thiếu lặp, cỡ mẫu, SD hoặc phương sai dư dương để ước lượng kiểm định."]
+    return lines if completed else lines[:-4] + ["The test requires replicates, sample sizes, standard deviations and positive residual variance."]
 
 
 def _highest_passing_load(series):
-    """Dùng ngưỡng theo D của bảng 1, Design.pdf, trên một đường tải mở."""
+    """Apply the delay-specific thresholds in Table 1 of Design.pdf to an open-loop load sweep."""
     if "D" not in series or series.D.isna().any() or series.D.nunique() != 1:
-        return "thiếu mức D xác định"
+        return "missing a single defined value of D"
     delay = series.D.iloc[0]
     if 0 <= delay <= 0.05:
         mean, tail, limit_mean, limit_tail = "R_mean", "p99_mean", 0.100, 0.300
     elif np.isclose(delay, 0.200):
         mean, tail, limit_mean, limit_tail = "W_cpu_mean", "p99_cpu_mean", 0.050, 0.250
     else:
-        return "thiết kế chưa nêu ngưỡng cho D này"
+        return "no design threshold for this value of D"
     required = ["gamma", "Pblock_mean", "X_mean", mean, tail]
     missing = [col for col in required if col not in series or not np.isfinite(series[col]).all()]
     if missing:
-        return "thiếu " + ", ".join(missing)
+        return "missing " + ", ".join(missing)
     passing = series[
         (series.Pblock_mean < 0.01) & (series.X_mean >= 0.95 * series.gamma)
         & (series[mean] < limit_mean) & (series[tail] < limit_tail)
     ]
-    return f"{passing.gamma.max():g}" if not passing.empty else "không đạt"
+    return f"{passing.gamma.max():g}" if not passing.empty else "none passed"
 
 
 def analysis(data, raw):
     if all(frame.empty for frame in data.values()):
         return [
-            "## Phân tích kết quả", "",
-            "Chưa có số đo để xác định knee, kiểm tra nhất quán, so sánh Loom với Bun, "
-            "đánh giá nút cổ chai, sai số hay độ nhạy.", "",
+            "## Results analysis", "",
+            "Measurements are needed to locate the throughput knee, check consistency, compare Loom and Bun, "
+            "and assess bottlenecks, error and sensitivity.", "",
             *_factorial(None),
         ]
 
     lines = [
-        "## Bão hòa và nút cổ chai", "",
-        "Bộ phân tích quy ước knee là mức tải ngay trước bước đầu có Xᵢ < 1,02·Xᵢ₋₁ khi tăng γ. Kết quả phụ thuộc khoảng cách giữa các mức tải. "
-        "Cột cuối dùng bốn ngưỡng hệ mở tại bảng 1 của Design.pdf: P_block < 1%, X ≥ 0,95·γ "
-        "và hai ngưỡng độ trễ. Khi D ≤ 50 ms dùng R trung bình < 100 ms và p99(R) < 300 ms. "
-        "Khi D = 200 ms dùng W_CPU trung bình < 50 ms và p99(W_CPU) < 250 ms.", "",
-        "| Hệ / cấu hình | γ knee → γ xác nhận (req/s) | X tại knee / X_max (req/s) | U_CPU cao nhất | γ tăng P_block đầu tiên | γ đạt 1% đầu tiên | γ max đạt 4 ngưỡng |",
+        "## Saturation and bottlenecks", "",
+        "The knee is the load level immediately before the first increase in γ for which Xᵢ < 1.02·Xᵢ₋₁. Its location depends on the spacing of the tested loads. "
+        "The final column applies all four open-loop thresholds from Table 1 of Design.pdf. Two are P_block < 1% and X ≥ 0.95·γ. "
+        "The other two depend on latency. For D ≤ 50 ms, mean R must be below 100 ms and p99(R) below 300 ms. "
+        "For D = 200 ms, mean W_CPU must be below 50 ms and p99(W_CPU) below 250 ms.", "",
+        "| System and configuration | Knee γ → confirming γ (req/s) | X at knee / X_max (req/s) | Peak U_CPU | First γ where P_block rises | First γ with P_block ≥ 1% | Highest γ meeting all four thresholds |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     e1 = data.get("e1", pd.DataFrame())
@@ -1610,7 +1616,7 @@ def analysis(data, raw):
             change = knee(series) if "X_mean" in series else None
             cap_val = capacity(series.iloc[0]) if {"c", "s", "kappa"} <= set(series) else np.nan
             cap = f"{cap_val:.4g}" if np.isfinite(cap_val) else "—"
-            interval = "chưa thấy" if "X_mean" in series else "thiếu X_mean"
+            interval = "none observed" if "X_mean" in series else "missing X_mean"
             if change is not None:
                 interval = f"{change[0].gamma:g} → {change[1].gamma:g}"
             measured = (
@@ -1622,7 +1628,7 @@ def analysis(data, raw):
             utilization = "—"
             if not busy.empty:
                 row = busy.loc[busy.U_mean.idxmax()]
-                utilization = f"{row.U_mean:.2%} ở γ={row.gamma:g}"
+                utilization = f"{row.U_mean:.2%} at γ={row.gamma:g}"
                 peaks[label] = row.U_mean
             pb = series.dropna(subset=["Pblock_mean"]) if "Pblock_mean" in series else series.iloc[:0]
             rises = pb[pb.Pblock_mean.diff() > 0] if not pb.empty else pb
@@ -1637,39 +1643,39 @@ def analysis(data, raw):
                 f"| {label} | {interval} | {measured} / {cap} | {utilization} | {onset} | {threshold} | {sla_max} |"
             )
     if len(lines) == starts:
-        lines = [lines[0], "", "Chưa có quét tải E1 đủ dữ liệu."]
+        lines = [lines[0], "", "The E1 data are insufficient for a load sweep."]
     if peaks:
         names = ", ".join(k for k, v in peaks.items() if v == max(peaks.values()))
-        lines += ["", f"CPU đạt U cao nhất ở {names} ({max(peaks.values()):.2%})."]
+        lines += ["", f"Peak CPU utilization was {max(peaks.values()):.2%} for {names}."]
     if onsets:
         names = ", ".join(k for k, v in onsets.items() if v == min(onsets.values()))
-        lines += ["", f"P_block bắt đầu tăng sớm nhất ở {names}, tại γ={min(onsets.values()):g} req/s."]
+        lines += ["", f"The earliest increase in P_block occurred at γ={min(onsets.values()):g} req/s for {names}."]
     e3 = data.get("e3", pd.DataFrame())
     if {"D", "scenario", "gamma", "W_cpu_mean"} <= set(e3):
         long_io = e3[np.isclose(e3.D, 0.200)]
         if not long_io.empty:
-            lines += ["", "### Thời gian lưu CPU khi D = 200 ms (bảng 1 của Design.pdf)", "",
-                      "| Cấu hình | γ (req/s) | TB CPU (ms, ngưỡng < 50) | p99 CPU (ms, ngưỡng < 250) |",
+            lines += ["", "### CPU residence time at D = 200 ms (Table 1 of Design.pdf)", "",
+                      "| Configuration | γ (req/s) | Mean CPU time (ms, target < 50) | p99 CPU time (ms, target < 250) |",
                       "|---|---:|---:|---:|"]
             for r in long_io.itertuples():
                 tail = getattr(r, "p99_cpu_mean", np.nan)
-                tail_text = f"{1000 * tail:.3f}" if np.isfinite(tail) else "chưa đo"
+                tail_text = f"{1000 * tail:.3f}" if np.isfinite(tail) else "unmeasured"
                 lines.append(f"| {r.scenario} | {r.gamma:g} | {1000*r.W_cpu_mean:.3f} | {tail_text} |")
     lines += [
         "",
-        "U đo mức bận của các worker CPU. Với nguồn mở và I/O vô hạn chỗ, CPU đặt trần thông lượng. "
-        "Ở trạng thái dừng, R = W_CPU + D và L_IO = X·D là các quan hệ trung bình. "
-        "Luồng rời trạm CPU hữu hạn có thể khác Poisson. S8 giới hạn chỗ tại backend, nên công thức "
-        "Erlang-B cho dòng Poisson độc lập cần được kiểm tra trước khi áp vào trạm này. "
-        "P_block của S8 trong bộ dữ liệu hiện tại gộp từ chối tại CPU và backend.",
+        "U is the fraction of time CPU workers are busy. With an open workload and unlimited I/O capacity, the CPU sets the throughput ceiling. "
+        "At steady state, R = W_CPU + D and L_IO = X·D relate mean values. "
+        "Departures from a finite-capacity CPU station can deviate from a Poisson process. S8 limits backend capacity, so "
+        "applying the Erlang-B formula there requires checking its assumption of independent Poisson arrivals. "
+        "The S8 blocking probability in this dataset includes rejections at both the CPU and the backend.",
         "",
         *_consistency_checks(data, raw),
         "",
-        "## Sai lệch mô phỏng và giải tích",
+        "## Deviation between simulation and analytical results",
         "",
-        "δ = 100·|mô phỏng − giải tích| / |giải tích|. Báo cáo dùng sai số tuyệt đối cho "
-        "ana_Pblock ≤ 0,001 (0,1%) và ana_Wq ≤ 10⁻⁶ s (0,001 ms). Đây là các ngưỡng phân tích "
-        "của bộ sinh báo cáo. Bảng 1 của Design.pdf yêu cầu dùng sai số tuyệt đối khi P_block nhỏ.",
+        "Relative error is δ = 100·|simulation − theory| / |theory|. The report uses absolute error when "
+        "ana_Pblock ≤ 0.001 (0.1%) or ana_Wq ≤ 10⁻⁶ s (0.001 ms). The report generator defines these cutoffs. "
+        "Table 1 of Design.pdf calls for absolute error when P_block is small.",
         "",
     ]
 
@@ -1677,7 +1683,7 @@ def analysis(data, raw):
     excluded_abs = {}
     for key in ("e1", "e2", "e3"):
         frame = data.get(key, pd.DataFrame())
-        strata = [(key + " (toàn bộ)", frame)]
+        strata = [(key + " (all loads)", frame)]
         if key == "e1" and {"arch", "c", "s", "kappa", "gamma"} <= set(frame) and not frame.empty:
             low, near = [], []
             for _, group in _analysis_groups(frame, "gamma"):
@@ -1685,7 +1691,7 @@ def analysis(data, raw):
                 if not sample.empty:
                     low.append(sample.iloc[0])
                     near.append(sample.loc[(sample.gamma / capacity(sample.iloc[0]) - 1).abs().idxmin()])
-            strata.extend([("e1 (tải thấp)", pd.DataFrame(low)), ("e1 (gần trần)", pd.DataFrame(near))])
+            strata.extend([("e1 (low load)", pd.DataFrame(low)), ("e1 (near capacity)", pd.DataFrame(near))])
         for label, sample in strata:
             for metric in ("X", "R", "Pblock", "U", "W_cpu", "Wq", "L_cpu", "L_io", "L_sys"):
                 mean, theory = metric + "_mean", "ana_" + metric
@@ -1694,7 +1700,7 @@ def analysis(data, raw):
                 valid = sample[[mean, theory]].replace([np.inf, -np.inf], np.nan).dropna()
                 floor = 1e-3 if metric == "Pblock" else (1e-6 if metric == "Wq" else 0.0)
                 tiny = valid[valid[theory].abs() <= floor]
-                if label.endswith("(toàn bộ)") and not tiny.empty and metric in ("Pblock", "Wq"):
+                if label.endswith("(all loads)") and not tiny.empty and metric in ("Pblock", "Wq"):
                     max_abs = float((tiny[mean] - tiny[theory]).abs().max())
                     excluded_abs[f"{key}.{metric}"] = (len(tiny), max_abs)
                 valid = valid[valid[theory].abs() > floor]
@@ -1714,39 +1720,39 @@ def analysis(data, raw):
                     )
     lines += (
         [
-            "| Tệp / tải | Chỉ số | n cấu hình | δ TB (%) | δ max (%) | δ < 3% (tandem, Design §9.4) | Lý thuyết trong CI95 |",
+            "| Dataset and load | Metric | Configurations | Mean δ (%) | Max δ (%) | Count with δ < 3% (tandem, Design §9.4) | 95% CIs containing theory |",
             "|---|---|---:|---:|---:|---:|---:|",
             *comparisons,
         ]
         if comparisons
-        else ["Chưa có cặp mô phỏng và giải tích."]
+        else ["No paired simulation and analytical results are available."]
     )
     if excluded_abs:
         summary_tiny = ", ".join(
-            f"{k}: {n} dòng (|sim−ana| max = {v * (100 if k.endswith('Pblock') else 1000):.4g} "
-            f"{'điểm %' if k.endswith('Pblock') else 'ms'})"
+            f"{k} (row count {n}, max |sim−ana| = {v * (100 if k.endswith('Pblock') else 1000):.4g} "
+            f"{'percentage points' if k.endswith('Pblock') else 'ms'})"
             for k, (n, v) in sorted(excluded_abs.items())
         )
-        lines += ["", f"Các dòng dưới ngưỡng mẫu số khả quan sát: {summary_tiny}."]
+        lines += ["", f"Rows at or below the denominator cutoff for relative error — {summary_tiny}."]
     verification = data.get("verification", pd.DataFrame())
     if not verification.empty:
-        lines += ["", f"Hình 8 đối chiếu {len(verification)} cấu hình trạm đơn. "
-                  "Cờ sai số và độ bao phủ của CI95 được báo riêng trong fig8_verification.md.", ""]
+        lines += ["", f"Figure 8 compares {len(verification)} single-station configurations. "
+                  "The file fig8_verification.md reports the error flag and 95% confidence interval coverage separately.", ""]
     return lines + _sensitivity(data) + [""] + _compare_architectures(data, raw) + [""] + _factorial(raw.get("e6"))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input-dir", type=Path, default=RESULTS, help="Thư mục CSV của TV2")
-    parser.add_argument("--output-dir", type=Path, help="Mặc định: figures/ trong thư mục đầu vào")
+    parser.add_argument("--input-dir", type=Path, default=RESULTS, help="Directory containing the benchmark CSV files")
+    parser.add_argument("--output-dir", type=Path, help="Output directory (defaults to figures/ in the input directory)")
     parser.add_argument(
         "--formats", nargs="+", default=["png"], metavar="png,pdf",
-        help="Định dạng ảnh: png, pdf hoặc cả hai",
+        help="Figure formats (png, pdf or both)",
     )
     args = parser.parse_args(argv)
     formats = list(dict.fromkeys(v.lower() for arg in args.formats for v in arg.split(",")))
     if not set(formats) <= {"png", "pdf"}:
-        parser.error("--formats chỉ hỗ trợ png và pdf")
+        parser.error("--formats accepts only png and pdf")
     output = args.output_dir or args.input_dir / "figures"
     output.mkdir(parents=True, exist_ok=True)
 
@@ -1756,14 +1762,14 @@ def main(argv=None):
     if len(factorials) == 1:
         files["e6"] = factorials[0].name
     elif factorials:
-        notes.append("E6 có nhiều CSV ứng viên, cần xác định tệp giai thừa.")
+        notes.append("Multiple E6 CSV files match. Select a single file for the factorial design.")
 
     data, raw = {}, {}
     for key, filename in files.items():
         try:
             data[key], raw[key] = read_csv(args.input_dir / filename, key, notes=notes)
         except (OSError, ValueError) as err:
-            reason = "chưa có tệp" if isinstance(err, FileNotFoundError) else str(err)
+            reason = "file missing" if isinstance(err, FileNotFoundError) else str(err)
             notes.append(f"{filename} — {reason}.")
             data[key], raw[key] = pd.DataFrame(), pd.DataFrame()
 
@@ -1772,19 +1778,19 @@ def main(argv=None):
     capacity_data = data["e2"]
     if "c" in capacity_data and capacity_data.c.nunique() == 1:
         notes.append(
-            f"Hình 6 chỉ có c={capacity_data.c.dropna().iloc[0]:g} trong {FILES['e2']}. "
-            "Có thể so K trong từng hệ; tác động riêng của c cần thêm các mức core."
+            f"Figure 6 has only c={capacity_data.c.dropna().iloc[0]:g} in {FILES['e2']}. "
+            "The data support comparisons across K within each system. Isolating the effect of c requires additional core counts."
         )
     if "gamma" in capacity_data and capacity_data.gamma.nunique() == 1:
         notes.append(
-            f"Hình 3 dùng lát cắt K tại γ={capacity_data.gamma.dropna().iloc[0]:g} req/s. "
-            "Hai lát cắt theo γ và K là hai phép quét độc lập."
+            f"Figure 3 uses the K sweep at γ={capacity_data.gamma.dropna().iloc[0]:g} req/s. "
+            "The γ and K sweeps are independent."
         )
     if "XRLittle_mean" in data["e4"] and "t_err" not in data["e4"]:
-        delay = " và z = 0" if "think_time" not in data["e4"] else ""
-        notes.append(f"Hình 7 dùng t_err = 10 ms{delay} theo cấu hình hệ kín trong runner (thiết kế E2).")
+        delay = " and z = 0" if "think_time" not in data["e4"] else ""
+        notes.append(f"Figure 7 uses t_err = 10 ms{delay} from the benchmark's closed-loop configuration (design E2).")
 
-    # Các hình tại bảng 11, Design.pdf cùng các hình độ nhạy & so sánh trực tiếp Nhóm 3/4.
+    # Figures from Table 11 of Design.pdf, plus sensitivity plots and direct comparisons for Groups 3 and 4.
     cores_source = data["e2"] if ("c" in data["e2"] and data["e2"].c.nunique() >= 2) else (
         data["e3"] if ("c" in data["e3"] and data["e3"].c.nunique() >= 2) else data["e2"]
     )
@@ -1809,7 +1815,7 @@ def main(argv=None):
     previous = set()
     if summary_path.is_file():
         old_lines = summary_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        if old_lines[:1] == ["# Phân tích kết quả DES"]:
+        if old_lines and old_lines[0] in (SUMMARY_TITLE, LEGACY_SUMMARY_TITLE):
             previous = {n for n in owned_names if f"- [{n}]({n})" in old_lines and (output / n).is_file()}
 
     retained = []
@@ -1820,13 +1826,13 @@ def main(argv=None):
                 name = f"{stem}.{fmt}"
                 if fmt not in formats and name not in previous:
                     if fmt == "png" and "pdf" in formats:
-                        # Tính bố cục nhất quán như khi xuất PNG trước PDF.
+                        # Use the same layout as when a PNG is rendered before a PDF.
                         initial_dpi = fig.dpi
                         fig.set_dpi(DPI)
                         fig.draw_without_rendering()
                         fig.set_dpi(initial_dpi)
                     continue
-                # Bỏ dấu thời gian để cùng CSV xuất cùng PDF (tái lập byte).
+                # Omit timestamps so identical CSV data produce byte-identical PDFs.
                 metadata = {"CreationDate": None, "ModDate": None} if fmt == "pdf" else None
                 if fmt in formats:
                     fig.savefig(output / name, dpi=DPI, metadata=metadata)
@@ -1837,7 +1843,7 @@ def main(argv=None):
                         if buffer.getvalue() == (output / name).read_bytes():
                             retained.append(name)
         except ValueError as err:
-            notes.append(f"Bỏ qua {stem} — {err}.")
+            notes.append(f"Skipped {stem} — {err}.")
         finally:
             plt.close("all")
 
@@ -1845,17 +1851,17 @@ def main(argv=None):
         fig8_verification(data["verification"], output / table)
         written.append(table)
     except ValueError as err:
-        notes.append(f"Bỏ qua {table} — {err}.")
+        notes.append(f"Skipped {table} — {err}.")
 
-    summary = ["# Phân tích kết quả DES", "", "## Đầu ra của lần chạy", ""]
+    summary = [SUMMARY_TITLE, "", "## Run outputs", ""]
     summary.extend(f"- [{name}]({name})" for name in written)
     if not written:
-        summary.append("Chưa đủ dữ liệu để xuất hình hoặc bảng đối chiếu.")
+        summary.append("More data are needed to produce figures or a verification table.")
     if retained:
-        summary += ["", "## Định dạng từ lần trước khớp với dữ liệu hiện tại", ""]
+        summary += ["", "## Previously generated formats that match the current data", ""]
         summary.extend(f"- [{name}]({name})" for name in retained)
     if notes:
-        summary += ["", "## Phạm vi dữ liệu và ghi chú xử lý", "", *[f"- {s}" for s in notes]]
+        summary += ["", "## Data coverage and processing notes", "", *[f"- {s}" for s in notes]]
     summary += ["", *analysis(data, raw)]
 
     for stale in previous.difference(written, retained):
@@ -1864,7 +1870,7 @@ def main(argv=None):
 
     for message in notes:
         print(message)
-    print(f"Đã xuất {len(written)} tệp hình/bảng và analysis_summary.md vào {output}")
+    print(f"Wrote {len(written)} figures and tables plus analysis_summary.md to {output}")
 
 
 if __name__ == "__main__":

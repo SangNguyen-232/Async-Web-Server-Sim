@@ -1,1 +1,1 @@
-"""Package chứa cấu hình, Logical Processes và công thức giải tích."""
+"""Scenario configuration, logical processes, and analytical formulas."""

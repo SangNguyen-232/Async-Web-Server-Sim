@@ -1,10 +1,10 @@
-# Hướng dẫn sử dụng
+# User manual
 
-Các lệnh dưới đây chạy từ thư mục mã nguồn `SPE-dev/`, nơi chứa [Makefile](../Makefile) và [requirements.txt](../requirements.txt). Các đường dẫn nội bộ cũng dùng được khi mở bản sao mã nguồn trong hồ sơ đã giải nén.
+Run the commands below from the `SPE-dev/` source directory. The relative links also work in the source tree inside the extracted submission package. [New-user guide](../GUIDE.md) · [Makefile](../Makefile) · [Python requirements](../requirements.txt)
 
-## Cài đặt và kiểm thử
+## Installation and testing
 
-Bản bàn giao đã được kiểm tra bằng Python 3.13. Trên Windows PowerShell:
+This release was tested with Python 3.13. In Windows PowerShell, run the following commands.
 
 ```powershell
 py -3 -m venv .venv
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -X utf8 -m pytest tests
 ```
 
-Nếu PowerShell hạn chế kích hoạt môi trường, dùng trực tiếp `.\.venv\Scripts\python.exe` ở các lệnh Python. Trên Linux hoặc macOS:
+If PowerShell restricts environment activation, use `.\.venv\Scripts\python.exe` directly in the Python commands. On Linux or macOS, use the following commands.
 
 ```sh
 python3 -m venv .venv
@@ -22,9 +22,9 @@ python -m pip install -r requirements.txt
 python -X utf8 -m pytest tests
 ```
 
-## Demo hàng chung và hàng riêng
+## Shared and partitioned queue demo
 
-Từ terminal đã kích hoạt môi trường, gõ `python`, dán đoạn sau rồi nhấn Enter ở dòng trống cuối vòng lặp. Cả hai cấu hình dùng cùng tải 7.000 req/s, tám worker, tổng sức chứa 160 và cùng seed.
+With the virtual environment active, type `python`, paste the example, and press Enter on a blank line after the loop. Both configurations use the same arrival rate of 7,000 req/s, eight workers, a total capacity of 160 requests, and the same seed.
 
 ```python
 from apps.simulator_app import run_simulation
@@ -40,25 +40,25 @@ for arch in ("shared", "partitioned"):
           round(100 * m.Pblock, 2), m.conservation_ok)
 ```
 
-| Kiểu hàng | X (req/s) | R (ms) | Tỷ lệ từ chối (%) | Bảo toàn cả lượt |
+| Queue layout | X (req/s) | R (ms) | Rejected (%) | Request conservation over the full run |
 |---|---:|---:|---:|---|
-| `shared` | 6.988,93 | 51,73 | 0,00 | True |
-| `partitioned` | 6.926,28 | 57,16 | 1,25 | True |
+| `shared` | 6,988.93 | 51.73 | 0.00 | True |
+| `partitioned` | 6,926.28 | 57.16 | 1.25 | True |
 
-Đây là kết quả của seed 100. Trung bình và CI95 của các thí nghiệm chính được tính trên nhiều seed. Gõ `exit()` để trở về terminal. [Cách đo và giới hạn diễn giải](architecture.md)
+The table shows results for seed 100. The main experiments use multiple seeds to calculate means and 95% confidence intervals. Type `exit()` to return to the terminal. [Measurement methods and limitations](architecture.md)
 
-## Vẽ hình và chạy lại mô phỏng
+## Plotting results and rerunning the simulations
 
-Vẽ từ bảy CSV bàn giao bằng lệnh sau:
+To plot results from the seven supplied CSV files, run the following command.
 
 ```sh
 python -X utf8 -m apps.plotting_app --input-dir results --output-dir results/figures --formats png,pdf
 ```
 
-Đầu ra gồm 13 hình ở cả hai định dạng PNG/PDF, bảng kiểm chứng sáu trạm và phần phân tích theo seed. Hình thông lượng thể hiện quá trình bão hòa. Hình hệ kín tách số client đang chờ thành công và số đang chờ gửi lại sau lỗi. [Thông lượng theo tải](../results/figures/fig1_e1_throughput.png) · [Little trong hệ kín](../results/figures/fig7_closed_loop.png) · [CSV kiểm chứng](../results/verification_summary.csv)
+The command produces 13 figures in both PNG and PDF format, a verification table for six single-station models, and a per-seed analysis. The throughput plot shows how each system approaches saturation. The closed-loop plot shows how many clients are in the server during a successful cycle and how many are waiting to retry after rejection. [Throughput by load](../results/figures/fig1_e1_throughput.png) · [Little's law in the closed system](../results/figures/fig7_closed_loop.png) · [Verification CSV](../results/verification_summary.csv)
 
-Để tạo lại toàn bộ CSV, chạy `python -X utf8 -u -m apps.benchmark_experiments_app` trong một bản sao mã nguồn. Lệnh này ghi lại các tệp trong `results/` của thư mục hiện hành. Với GNU Make, các lệnh tương ứng là `make test`, `make plot` và `make run-exp`.
+To regenerate all CSV files, run `python -X utf8 -u -m apps.benchmark_experiments_app` in a copy of the source tree. This command overwrites files in `results/` under the current directory. The equivalent GNU Make targets are `make test`, `make plot`, and `make run-exp`.
 
-## Đóng gói để nộp
+## Packaging the submission
 
-Chạy `make pack` hoặc `make pack GROUP=YY9B` từ thư mục mã nguồn trong workspace. Tệp `Spe-Ass-final-YY9B.zip` nằm cạnh thư mục hồ sơ `Spe-Ass-final-YY9B/`. Sáu PDF được xếp theo sáu thư mục nội dung trong hồ sơ, cùng bản sao `SPE-dev/`. Danh mục trong README cho biết chính xác đường dẫn của từng PDF sau khi giải nén. [Danh mục hồ sơ](../README.md)
+Run `make pack` or `make pack GROUP=YY9B` from the source directory in the workspace. The resulting `Spe-Ass-final-YY9B.zip` sits alongside the `Spe-Ass-final-YY9B/` submission directory. The package contains a copy of `SPE-dev/` and six PDFs, each in its own subject directory. The README lists the exact path of each PDF after extraction. [Submission contents](../README.md)

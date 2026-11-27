@@ -1,1 +1,1 @@
-"""Package chứa các ứng dụng chạy mô phỏng, thực nghiệm và trực quan hóa."""
+"""Applications for running simulations, conducting experiments and plotting results."""

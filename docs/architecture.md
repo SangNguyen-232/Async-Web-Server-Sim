@@ -1,202 +1,204 @@
-# Kiến trúc và đánh giá hiệu năng mô hình bất đồng bộ
+# Architecture and performance of asynchronous server models
 
-[Danh mục sáu PDF trong hồ sơ nộp](../README.md) · [Hướng dẫn chạy và tái tạo kết quả](user_manual.md)
+[The six PDFs in the submission package](../README.md) · [Running the simulator and reproducing the results](user_manual.md)
 
-Một request đi vào trạm CPU, chờ đến lượt nếu các worker đang bận, sử dụng CPU đúng một lần rồi chuyển sang trạm chờ I/O. Worker nhả ngay sau khi hoàn tất phần CPU và nhận việc kế tiếp dù các request trước vẫn đang chờ I/O. Cách tổ chức hàng đợi giữa các worker và chi phí CPU giả định của luồng quyết định hàng nào đầy trước, thời gian chờ tại CPU và trần thông lượng của hệ thống.
+Each request enters the CPU station, waits if its workers are busy, uses the CPU once, then moves to the I/O station. As soon as the CPU service finishes, the worker can take the next job while earlier requests wait for I/O. The queue layout and the assumed CPU overhead per thread determine which queues fill first, how long requests wait for CPU service, and the system's throughput ceiling.
 
-**Tổng quan kết quả Phase 2.** Năm CSV workload có 124 dòng tổng hợp và 1.240 dòng theo seed. Sau khi gộp các điểm chung giữa hai nhánh quét, còn 120 cấu hình tham số khác nhau. Bảng trạm đơn có 18 dòng, mỗi dòng 15 seed. Cả 18 đạt cờ `Pass_5pct` của chương trình, với quy tắc riêng cho xác suất từ chối. CI95 của `W` chứa nghiệm ở 15/18 dòng. Trong phép so sánh ở `γ=7.000 req/s`, `c=8`, `κ=1`, `K=160`, mười seed Loom ghi nhận 0 lượt từ chối và `R=51,95 ms`. Bun ghi nhận 0,909% và `R=56,88 ms`. Hệ kín ở E2 của thiết kế có sai lệch tổng hai chu kỳ tối đa 0,646% trên 30 cấu hình đã chạy. [Dữ liệu từng seed](../results/raw_seed_runs.csv) · [Bảng kiểm chứng](../results/verification_summary.csv)
+**Phase 2 results.** The five workload CSV files contain 124 summary rows and 1,240 per-seed rows. Overlapping sweeps account for the difference between the 124 rows and the 120 distinct parameter configurations. The single-station table has 18 rows, each based on 15 seeds. All 18 meet the runner's `Pass_5pct` criterion, which has a separate rule for rejection probability. The 95% confidence interval (CI) for `W` contains the analytical value in 15 of the 18 rows. At `γ=7,000 req/s`, `c=8`, `κ=1`, and `K=160`, the ten Loom seeds recorded zero rejections and a mean response time of `R=51.95 ms`. Bun recorded a rejection rate of 0.909% and `R=56.88 ms`. In closed-loop experiment E2, the combined successful and retry cycles accounted for the client population to within 0.646% across all 30 configurations. [Per-seed data](../results/raw_seed_runs.csv) · [Verification table](../results/verification_summary.csv)
 
-## 1. Ba kiến trúc trạm CPU
+## 1. Three CPU station architectures
 
-Gọi `s` là thời gian phục vụ CPU cơ sở trung bình của một request (tính bằng giây), `D` là thời gian chờ I/O trung bình, `c` là số worker (hoặc `N` đối với Bun) và `K` là tổng sức chứa của trạm CPU (tính cả các request đang chạy trên worker lẫn các request đang xếp hàng chờ).
+Let `s` denote the mean baseline CPU service time per request in seconds, `D` the mean I/O delay, `c` the number of workers (`N` for Bun), and `K` the total CPU station capacity. The capacity includes both requests in service and requests waiting in a queue.
 
-| Hệ được mô hình hóa | Tổ chức hàng đợi tại trạm CPU | Sức chứa cơ sở (E1) | Trần thông lượng thành công `X_max` |
+| Modeled system | Queue layout at the CPU station | Baseline capacity (E1) | Successful throughput ceiling `X_max` |
 |---|---|---|---|
-| Event loop (`asyncio` / Node.js) | Một hàng FIFO duy nhất, `c = 1` worker (`M/M/1/K`) | `K = 100` | `1 / s` |
-| Bun (Multi-Kernel Thread) | `N = 8` kernel thread độc lập, mỗi thread một FIFO và một worker (`N × M/M/1/(K/N)`) | Tổng `K = 800` (`100` chỗ/hàng) | `N / (κ · s)` |
-| Spring Loom (Virtual Thread) | Một hàng FIFO chung cấp việc cho `c = 8` carrier thread (`M/M/c/K`) | Tổng `K = 800` | `c / s` |
+| Event loop (`asyncio` / Node.js) | One FIFO queue and `c = 1` worker (`M/M/1/K`) | `K = 100` | `1 / s` |
+| Bun (multiple kernel threads) | `N = 8` independent kernel threads, each with its own FIFO queue and worker (`N × M/M/1/(K/N)`) | Total `K = 800` (`100` places per queue) | `N / (κ · s)` |
+| Spring Loom (virtual threads) | One shared FIFO queue feeds `c = 8` carrier threads (`M/M/c/K`) | Total `K = 800` | `c / s` |
 
-Mỗi hàng Bun có `k = max(1, K // c)` chỗ. Bộ mô phỏng vì thế có sức chứa hiệu dụng `c·k`, kể cả khi `K` không chia hết cho `c`. Với tải mở Poisson, định tuyến ngẫu nhiên và dịch vụ CPU mũ, mỗi worker nhận dòng Poisson tốc độ `γ/c` và có mô hình M/M/1/k. Ở chế độ round-robin, khoảng cách giữa hai lượt tới cùng worker có phân phối Erlang khi dòng đến tổng là Poisson. Các phép quét lưu trong CSV dùng định tuyến ngẫu nhiên. `κ` nhân thời gian CPU cơ sở `s` để mô tả giả thuyết chi phí bổ sung. Hai cấu hình `κ=1` và `κ=1,25` giúp tách tác động của kiểu hàng và của chi phí CPU. [Cấu hình](../scenarios/config.py) · [Giải tích](../scenarios/analytical.py)
+Each Bun queue has `k = max(1, K // c)` places. The simulator therefore has an effective capacity of `c·k`, including when `K` is not divisible by `c`. With open Poisson arrivals, random routing, and exponential CPU service, each worker sees a Poisson stream at rate `γ/c` and behaves as an M/M/1/k queue. With round-robin routing and aggregate Poisson arrivals, interarrival times at each worker follow an Erlang distribution. The CSV sweeps use random routing. Multiplying the baseline CPU time `s` by `κ` models the assumed overhead. Comparing `κ=1` and `κ=1.25` separates the effects of queue layout and added CPU demand. [Configuration](../scenarios/config.py) · [Analytical models](../scenarios/analytical.py)
 
-## 2. Luồng sự kiện và sơ đồ lớp thực thi
+## 2. Event flow and implementation classes
 
-![Luồng request từ nguồn qua trạm CPU và I/O đến Sink, gồm đường từ chối và phản hồi hệ kín](diagrams/architecture.svg)
+![Request flow from the source to the CPU, I/O, and sink, including rejection paths and the closed-loop feedback path](diagrams/architecture.svg)
 
-1. **`SourceLP` (ID 0)** phát sự kiện `REQ` mang mã định danh `rid` và dấu thời gian đến `t_arr` tới bộ điều phối CPU. Ở chế độ hệ mở (`closed_C = 0`), sự kiện `ARRIVAL` kế tiếp được tự hẹn theo phân phối mũ tốc độ `γ` độc lập với phản hồi. Ở chế độ hệ kín (`closed_C = C > 0`), `C` kết nối đồng thời gửi loạt yêu cầu đầu tiên tại `t = 0`.
-2. **Dispatcher CPU (ID 1 — `SharedDispatcherLP` hoặc `PartitionedDispatcherLP`)** nhận `REQ`. Nếu trạm (hoặc hàng con được chọn ở Bun) còn chỗ, request được nhận vào hệ thống và cấp ngay sự kiện `JOB` (kèm `t_start`) cho một worker rảnh, hoặc xếp vào hàng đợi FIFO nếu mọi worker tương ứng đang bận. Nếu đã đầy (`n = K` hoặc `counts[w] = k_per_worker`), bộ điều phối gửi ngay `REJECT` về `SinkLP`.
-3. **`WorkerLP` (ID `10` đến `10 + c − 1`)** nhận `JOB`, lấy mẫu thời gian phục vụ CPU (phân phối mũ `exp` hoặc cố định `det`; có thể nhân hệ số `heavy_mult` với xác suất `heavy_prob` ở kịch bản S10) và tự hẹn sự kiện `SERVED` tại `t + dur`. Khi `SERVED` xảy ra, worker gửi `IDLE` trả lại cho Dispatcher để nhận việc mới ngay lập tức, đồng thời chuyển request sang `IoLP` bằng `IO_REQ` (hoặc gửi thẳng `DONE` tới `SinkLP` nếu `D = 0`).
-4. **`IoLP` (ID 2, khởi tạo khi `D > 0`) và `SinkLP` (ID 3)**: `IoLP` tự hẹn `IO_FIN` riêng cho từng request để mô phỏng trạm `M/M/∞` không chặn; riêng ở kịch bản S8 (`backend_limit` hữu hạn), nếu số phiên I/O đang treo đạt ngưỡng `backend_limit`, `IoLP` gửi ngay `REJECT` về `SinkLP`. `SinkLP` ghi nhận các request hoàn tất (`DONE`) hoặc bị từ chối (`REJECT`); ở hệ kín, `SinkLP` lập lịch sự kiện `NEXT` quay về `SourceLP` sau thời gian nghĩ `think_time` (`z`) khi thành công hoặc sau độ trễ thử lại `t_err` khi bị từ chối. Các độ trễ sử dụng dấu thời gian mô phỏng. Hai kết quả được ghi tại Sink là `DONE` và `REJECT`.
+1. **`SourceLP` (ID 0)** sends the CPU dispatcher a `REQ` event carrying the request ID `rid` and arrival timestamp `t_arr`. In an open system (`closed_C = 0`), it schedules the next `ARRIVAL` independently of responses, using an exponential interarrival time with rate `γ`. In a closed system (`closed_C = C > 0`), all `C` connections issue their first requests at `t = 0`.
+2. **The CPU dispatcher (ID 1, `SharedDispatcherLP` or `PartitionedDispatcherLP`)** receives `REQ`. If the station has space (the selected queue for Bun), the dispatcher admits the request. It sends a `JOB` event with `t_start` to an available worker or puts the request in the FIFO queue if all eligible workers are busy. When the station or selected queue is full (`n = K` or `counts[w] = k_per_worker`), it immediately sends `REJECT` to `SinkLP`.
+3. **`WorkerLP` (IDs `10` through `10 + c − 1`)** receives `JOB`, draws a CPU service time, and schedules its own `SERVED` event for `t + dur`. Service times are exponential (`exp`) or deterministic (`det`). In S10, the worker can scale CPU demand by `heavy_mult` with probability `heavy_prob`. On `SERVED`, the worker sends `IDLE` to the dispatcher so it can immediately receive another job. It also sends `IO_REQ` to `IoLP`, or `DONE` directly to `SinkLP` if `D = 0`.
+4. **`IoLP` (ID 2, created when `D > 0`) and `SinkLP` (ID 3)** handle I/O and request outcomes. `IoLP` schedules a separate `IO_FIN` for each request to model a nonblocking `M/M/∞` station. Scenario S8 sets a finite `backend_limit`. When the number of active I/O sessions reaches that limit, `IoLP` immediately sends `REJECT` to `SinkLP`. The sink records completions (`DONE`) and rejections (`REJECT`). In a closed system, it schedules `NEXT` at `SourceLP` after the think time `think_time` (`z`) on success or the retry delay `t_err` on rejection. All delays use simulation time.
 
-![Sơ đồ lớp UML của các logical process và các lớp nền BkitEvsim](diagrams/classes.svg)
+![UML class diagram of the logical processes and their BkitEvsim base classes](diagrams/classes.svg)
 
-Các LP nghiệp vụ kế thừa `BaseSimLP` và `BkSysCoLogicalProcess`. `SharedDispatcherLP` và `PartitionedDispatcherLP` chọn worker. Ở tầng mô phỏng, `Simulation` chọn `BkSysCoEventLoop` cho các LP coroutine, nên kiểm thử với hai giá trị `sequential` và `distributed_sequential` chạy cùng bộ lập lịch. `LadderQueue` có 1.024 bucket vòng. `bucket_width = max(t_end / 900, 10⁻³)` giữ các thời điểm từ 0 đến `t_end` trong vùng chỉ số 0–900. [Các LP](../scenarios/async_runtime_lps.py) · [Cấu hình lượt chạy](../apps/simulator_app.py) · [Cơ chế chọn bộ lập lịch](../bkitevsim/core/simulation.py)
+The model's logical processes (LPs) inherit from `BaseSimLP` and, through it, from `BkSysCoLogicalProcess`. `SharedDispatcherLP` and `PartitionedDispatcherLP` select a worker. For coroutine LPs, `Simulation` selects `BkSysCoEventLoop`, so tests using the `sequential` and `distributed_sequential` options exercise the same scheduler. `LadderQueue` has 1,024 circular buckets. Setting `bucket_width = max(t_end / 900, 10⁻³)` keeps timestamps from 0 through `t_end` in bucket indices 0–900. [Logical processes](../scenarios/async_runtime_lps.py) · [Run configuration](../apps/simulator_app.py) · [Scheduler selection](../bkitevsim/core/simulation.py)
 
 <a id="experiments"></a>
 
-## 3. Ánh xạ Bảng 9–10 của thiết kế với dữ liệu Phase 2
+## 3. Phase 2 data coverage against Tables 9 and 10 of the design
 
-Trong các mục bên dưới, E1–E6 là mã thí nghiệm ở mục 9.2–9.4 của bản thiết kế Phase 1. Bảng 10 dự kiến 107 cấu hình × 10 lần lặp, tổng cộng 1.070 lượt. Chương trình chạy các vòng lặp theo thứ tự cố định, còn kế hoạch ban đầu yêu cầu ngẫu nhiên hóa thứ tự. Tên tệp CSV giữ nguyên theo chương trình. Tải mở dùng `λ` (trong mã là `gamma` hay `γ`), tải chuẩn hóa là `ρ_ref = λ / X_max`. Tải kín dùng `C` kết nối, `z = 0`, `t_err = 10 ms`. Các ngưỡng và kết quả về `P_block` phân biệt tỷ lệ quan sát trên lượt chạy với xác suất lý thuyết ở trạng thái dừng.
+E1–E6 refer to the experiments in sections 9.2–9.4 of the Phase 1 design. Table 10 specifies 107 configurations with 10 replications each, for a total of 1,070 runs. The runner executes its loops in a fixed order, although the original plan called for a randomized run order. The table uses the runner's CSV filenames. For open systems, `λ` (called `gamma` or `γ` in the code) is the offered load, and `ρ_ref = λ / X_max` is the normalized load. Closed systems use `C` connections, `z = 0`, and `t_err = 10 ms`. The `P_block` results distinguish the rejection fraction observed during a run from the theoretical steady-state probability.
 
-| Thiết kế | Nguồn CSV trong `results/` | Phạm vi dữ liệu |
+| Design | CSV source in `results/` | Coverage |
 |---|---|---|
-| **E1** · Quét tải | `e1_throughput_curves.csv`, 44 dòng | Ba kiến trúc, bốn cấu hình và 11 mức tải của runner. Lưới gồm 200, 500, 800, 1.000, 1.200, 2.000, 4.000, 6.000, 7.000, 8.000 và 10.000 req/s. Hai mức trùng lưới thiết kế E1 là 200 và 800 req/s. Mỗi seed chạy 30.000 lượt ở tải dưới 6.000 req/s và 45.000 từ mốc 6.000 req/s. H1–H4 dùng dữ liệu của phép quét. |
-| **E2** · Hệ kín | `e4_closed_loop.csv`, 30 dòng | Ba hệ, năm giá trị C, hai mức sức chứa. Chín trong 12 tổ hợp của thiết kế trùng kiến trúc, C và K khi lấy `10⁹` đại diện cho ∞. Ba tổ hợp Event Loop hữu hạn dùng K=200 trong runner, K=100 trong thiết kế. Số request lần lượt là `max(40.000, 100·C)` ở K hữu hạn và `max(40.000, 40·C)` ở K rất lớn. H7 dùng số liệu từng seed. |
-| **E3** · Thời gian CPU và I/O | `e3_loom_vs_bun_sensitivity.csv`, 16 dòng | 14 cấu hình riêng biệt của Loom và Bun. Quét `κ` tại 7.000 req/s, quét riêng `D` và `s` tại 6.000 req/s. Lưới E3 của thiết kế yêu cầu ba hệ, chín cặp `(s,D)` với `s ∈ {0,2; 1; 5} ms`, `D ∈ {10; 50; 200} ms`, tải chung 160 req/s và K/c=100. Mỗi seed ở các lát cắt đã chạy dùng 30.000 request. H5 minh họa lát cắt `D` đã chạy. |
-| **E4** · Số server và sức chứa | `e2_capacity_delay.csv`, 30 dòng | 28 cấu hình riêng biệt tại 7.500 req/s, mỗi seed 35.000 request. Một nhánh thay K ở c=8, một nhánh thay c ở K=200. Thiết kế yêu cầu kết hợp ba mức c với ba mức K/c ở `ρ_ref=0,95`. H3 và H6 trình bày các lát cắt đã chạy. |
-| **E5** · Kiểm chứng trạm đơn | `verification_summary.csv`, 18 dòng | Sáu mô hình hàng đợi, ba mức tải mỗi mô hình, 15 seed `1..15`. H8 đối chiếu kết quả với giải tích. |
-| **S8, S10** · Mở rộng | `e5_special_scenarios.csv`, 4 dòng | S8 giới hạn backend ở 300 chỗ cho Loom và Bun. S10 đặt 5% tác vụ có nhu cầu CPU trung bình gấp 20 lần ở Event Loop và Loom. |
-| **E6** · Giai thừa `2³` | Chưa có CSV | Tám tổ hợp tải, sức chứa trên mỗi core và số core trong thiết kế chưa có kết quả mô phỏng để ước lượng tương tác. |
+| **E1** · Load sweep | `e1_throughput_curves.csv`, 44 rows | Three architectures, four configurations, and 11 runner load levels. The grid covers 200, 500, 800, 1,000, 1,200, 2,000, 4,000, 6,000, 7,000, 8,000, and 10,000 req/s. The 200 and 800 req/s levels also appear in the E1 design grid. Each seed uses 30,000 requests below 6,000 req/s and 45,000 requests at or above that rate. Figures 1–4 use this sweep. |
+| **E2** · Closed system | `e4_closed_loop.csv`, 30 rows | Three systems, five values of C, and two capacity levels. Nine of the 12 planned combinations match on architecture, C, and K when `10⁹` represents ∞. The runner uses K=200 for the three finite-capacity event-loop combinations, while the design specifies K=100. The request count is `max(40000, 100·C)` for finite K and `max(40000, 40·C)` for very large K. Figure 7 uses the per-seed results. |
+| **E3** · CPU and I/O times | `e3_loom_vs_bun_sensitivity.csv`, 16 rows | 14 distinct Loom and Bun configurations. The runner sweeps `κ` at 7,000 req/s and varies `D` and `s` separately at 6,000 req/s. The planned E3 grid covers three systems and nine `(s,D)` pairs with `s ∈ {0.2, 1, 5} ms` and `D ∈ {10, 50, 200} ms` at a common load of 160 req/s and K/c=100. Each completed sweep uses 30,000 requests per seed. Figure 5 shows the completed `D` sweep. |
+| **E4** · Number of servers and capacity | `e2_capacity_delay.csv`, 30 rows | 28 distinct configurations at 7,500 req/s, each with 35,000 requests per seed. One sweep varies K at c=8, and the other varies c at K=200. The design combines three levels of c with three levels of K/c at `ρ_ref=0.95`. Figures 3 and 6 show the completed sweeps. |
+| **E5** · Single-station verification | `verification_summary.csv`, 18 rows | Six queueing models, three load levels per model, and 15 seeds numbered `1..15`. Figure 8 compares the results with the analytical solutions. |
+| **S8, S10** · Extensions | `e5_special_scenarios.csv`, 4 rows | S8 limits the backend to 300 places for both Loom and Bun. In S10, 5% of event-loop and Loom jobs have 20 times the mean baseline CPU demand. |
+| **E6** · `2³` factorial design | No CSV available | Simulation results for the eight planned combinations of load, capacity per core, and core count are still needed to estimate interactions. |
 
-Mỗi cấu hình workload dùng cùng các số seed 100–109. CI95 của trung bình dùng phân phối Student với 9 bậc tự do. So sánh ghép cặp giữa hai kiến trúc dùng hiệu của các kết quả chung seed. Bốn cấu hình tham số được gắn hai nhãn khi hai nhánh quét giao nhau. Các bảng phân tích đếm mỗi cấu hình đó một lần. [Bộ chạy thực nghiệm](../apps/benchmark_experiments_app.py) · [Phân tích số liệu](../apps/plotting_app.py)
+Each workload configuration uses seeds 100–109. The 95% CI for each mean uses Student's t distribution with 9 degrees of freedom. Paired comparisons use the difference between the two architectures for each common seed. Four configurations appear under two sweep labels where the sweeps intersect. The analysis tables count each of those configurations once. [Experiment runner](../apps/benchmark_experiments_app.py) · [Data analysis](../apps/plotting_app.py)
 
-## 4. Kiểm chứng mô hình và kiểm tra nhất quán
+## 4. Model verification and consistency checks
 
-| Nhóm kiểm tra | Tiêu chí của thiết kế (mục 4.4, 7.6 và 9.4) | Kết quả trên dữ liệu |
+| Check | Design criteria (sections 4.4, 7.6, and 9.4) | Results |
 |---|---|---|
-| **Sáu trạm đơn** | Sai số mục tiêu dưới 5% và nghiệm trong CI95. Với xác suất nhỏ, thiết kế dùng thêm sai số tuyệt đối. | Cả 18 dòng đạt quy tắc sai số của runner: `δX, δW, δL < 5%` và sai lệch P_block dưới 1 điểm phần trăm hoặc sai số tương đối dưới 5%. CI95 chứa nghiệm ở 18/18 dòng với `X`, `L`, `P_block` và 15/18 với `W`. |
-| **Tandem và Little hệ mở** | Mục tiêu sai số dưới 3% cho `R`, `L_IO` và `P_block`. Kiểm nội bộ các quan hệ Little và mức sử dụng CPU. | Ở E1, `R` đạt 41/44 dòng, `L_IO` đạt 44/44 và `P_block` đạt 11/15 khi xét xác suất lý thuyết từ 0,1% trở lên. Trên 86 cấu hình tham số khác nhau của ba phép quét mở, bốn quan hệ nội bộ ở bảng dưới lệch tối đa 1,51%. |
-| **Hệ kín (E2)** | `X·(R+z) + X_err·t_err ≈ C` với `z=0`. | Cả 30 cấu hình có độ lệch dưới 3%, lớn nhất 0,646%. Ở Event Loop `C=5.000`, K rất lớn, trung bình X=1.000,47 req/s và CI95 [999,25; 1.001,69] bao trùm trần dài hạn 1.000 req/s. |
-| **Bảo toàn, tài nguyên và tái lập** | Theo thiết kế cần đối chiếu số vào, số ra và tồn trong cửa sổ đo, đồng thời kiểm giới hạn trạm và thứ tự thời gian. | Runner kiểm bảo toàn trên toàn lượt. Các tệp xuất thiếu tồn đầu/cuối cửa sổ để kiểm lại phương trình tại biên. Ở S8, giá trị `L_IO` trung bình lớn nhất là 295,18 cho backend 300 chỗ. Bộ kiểm thử có ca tái lập theo seed và ca thực thi với hai tùy chọn bộ điều phối. |
+| **Six single-station models** | Target error below 5%, with the analytical solution inside the 95% CI. The design also uses absolute error for small probabilities. | All 18 rows meet the runner's error rule. It requires `δX, δW, δL < 5%` and either an absolute P_block error below 1 percentage point or a relative error below 5%. The 95% CI contains the analytical solution in 18/18 rows for `X`, `L`, and `P_block` and 15/18 rows for `W`. |
+| **Tandem stations and Little's law in an open system** | Target error below 3% for `R`, `L_IO`, and `P_block`. Check the internal Little's law and CPU utilization relationships. | In E1, `R` meets the target in 41/44 rows, `L_IO` in 44/44, and `P_block` in 11/15 rows with theoretical probabilities of at least 0.1%. Across the 86 distinct configurations in the three open-system sweeps, the maximum deviation in the four internal checks below is 1.51%. |
+| **Closed system (E2)** | `X·(R+z) + X_err·t_err ≈ C` with `z=0`. | All 30 configurations deviate by less than 3%, with a maximum of 0.646%. For the event loop with `C=5,000` and very large K, mean X is 1,000.47 req/s. Its 95% CI [999.25, 1,001.69] includes the long-run ceiling of 1,000 req/s. |
+| **Conservation, resources, and reproducibility** | Reconcile arrivals, departures, and occupancy within the measurement window. Check station capacity limits and chronological order. | The runner checks conservation over the full run. The exported files omit occupancy at the start and end of the window, which is needed to check conservation at the boundaries. In S8, the largest mean `L_IO` is 295.18 for a backend with 300 places. The test suite checks reproducibility by seed and execution with both dispatcher options. |
 
-**Cửa sổ đo.** `t_warm` là lúc phát lượt thứ `warm_reqs + 1`, `t_stop` là lúc phát lượt cuối. `L_CPU`, `L_IO` và `U` được tích phân theo thời gian trong cửa sổ. `X` đếm request rời hệ trong cửa sổ. Tử số từ chối lấy theo thời điểm đến, mẫu số là tổng số hoàn thành và số từ chối đã lọc. Thiết kế định nghĩa `P_block` theo số đến thực tế. Sai khác do các lượt qua biên ảnh hưởng cả việc ước lượng tỷ lệ hoàn thành `η`. Với tải mở gần trần và K hữu hạn, warm-up có thể tăng tới 50% số request. Trường hợp `ρ=1, K=800` cho thấy warm-up đó vẫn có thể chưa đủ. [Tính các chỉ số](../apps/simulator_app.py) · [Kiểm thử bất biến](../tests/test_invariants.py) · [Kiểm thử mô hình](../tests/test_models.py)
+**Measurement window.** `t_warm` is the time when the source issues request `warm_reqs + 1`, and `t_stop` is when it issues the final request. `L_CPU`, `L_IO`, and `U` use time integrals over this window. `X` counts requests that complete in the window. For the rejection fraction, the numerator filters rejections by arrival time, and the denominator adds the filtered completion and rejection counts. The design defines `P_block` using the actual number of arrivals. Requests crossing a window boundary also affect the estimated completion ratio `η`. For open workloads near the throughput ceiling with finite K, warm-up can reach 50% of all requests. The `ρ=1, K=800` case shows that even this warm-up can be too short. [Metric calculations](../apps/simulator_app.py) · [Invariant tests](../tests/test_invariants.py) · [Model tests](../tests/test_models.py)
 
-### Đọc các cột CSV
+### Reading the CSV columns
 
-| Cột | Đơn vị | Phép đo trên cửa sổ quan sát |
+| Column | Unit | Measurement over the observation window |
 |---|---|---|
-| `X`, `X_err` | req/s | Số hoàn thành và số bị từ chối qua hai bộ lọc thời điểm mô tả ở trên, chia cho `T_obs`. |
-| `R`, `W_cpu`, `Wq` | giây | Thời gian toàn hành trình thành công, thời gian lưu ở CPU và thời gian chờ worker. |
-| `p95`, `p99` | giây | Phân vị 95 và 99 của R trong từng seed. `p99_mean` là trung bình các phân vị này. |
-| `L_cpu`, `L_io`, `L_sys` | request | Số request trung bình theo thời gian, với `L_sys = L_cpu + L_io`. |
-| `Pblock`, `U` | tỉ phần | Tỷ lệ từ chối theo mẫu số của runner và phần thời gian bận trung bình trên mỗi worker. |
+| `X`, `X_err` | req/s | Completion and rejection counts, respectively, using the two time filters described above, divided by `T_obs`. |
+| `R`, `W_cpu`, `Wq` | seconds | End-to-end response time for a successful request, time at the CPU station, and time waiting for a worker, respectively. |
+| `p95`, `p99` | seconds | The 95th and 99th percentiles of R within each seed. `p99_mean` averages the per-seed 99th percentiles. |
+| `L_cpu`, `L_io`, `L_sys` | requests | Time-averaged request counts, with `L_sys = L_cpu + L_io`. |
+| `Pblock`, `U` | fraction | The rejection fraction using the runner's denominator and the mean fraction of time each worker is busy, respectively. |
 
-Các hậu tố `_mean`, `_std`, `_ci_low`, `_ci_high`, `_half_width` lần lượt là trung bình, độ lệch chuẩn mẫu, hai cận và nửa độ rộng CI95. Các cột `ana_*` chứa nghiệm giải tích của cấu hình phù hợp. Trong bộ CSV, `gamma=0` trên các dòng hệ kín, `D=0` ở các ca tách CPU, và `backend_limit=-1` biểu diễn I/O vô hạn chỗ.
+The suffixes `_mean` and `_std` indicate the mean and sample standard deviation. The suffixes `_ci_low`, `_ci_high`, and `_half_width` indicate the lower bound, upper bound, and half-width of the 95% CI. The `ana_*` columns contain analytical solutions where applicable. In the CSV files, `gamma=0` denotes a closed system, `D=0` denotes a CPU-only case, and `backend_limit=-1` denotes unlimited I/O capacity.
 
-**Độ lệch lớn nhất trong các phép kiểm nội bộ trên các cấu hình hệ mở**
+**Maximum deviations in the internal checks for open-system configurations**
 
-| Tệp CSV | Số cấu hình khác nhau | `L_CPU` vs `X·W_CPU` (max) | `L_IO` vs `X·D` (max) | `L_sys` vs `X·R` (max) | `U` vs `X/X_max` (max) | Tỷ lệ đạt `≤ 3%` |
+| CSV file | Distinct configurations | `L_CPU` vs. `X·W_CPU` (max) | `L_IO` vs. `X·D` (max) | `L_sys` vs. `X·R` (max) | `U` vs. `X/X_max` (max) | Configurations meeting `≤ 3%` |
 |---|---:|---:|---:|---:|---:|---:|
-| `e1_throughput_curves.csv` | 44 | 1,510% | 0,893% | 0,643% | 0,999% | 44/44 (100%) |
-| `e2_capacity_delay.csv` | 28 | 0,491% | 0,647% | 0,181% | 1,006% | 28/28 (100%) |
-| `e3_loom_vs_bun_sensitivity.csv` | 14 | 0,578% | 0,627% | 1,176% | 0,750% | 14/14 (100%) |
+| `e1_throughput_curves.csv` | 44 | 1.510% | 0.893% | 0.643% | 0.999% | 44/44 (100%) |
+| `e2_capacity_delay.csv` | 28 | 0.491% | 0.647% | 0.181% | 1.006% | 28/28 (100%) |
+| `e3_loom_vs_bun_sensitivity.csv` | 14 | 0.578% | 0.627% | 1.176% | 0.750% | 14/14 (100%) |
 
-## 5. Bảy câu hỏi nghiên cứu ở mục 2.2 của thiết kế
+## 5. Seven research questions from section 2.2 of the design
 
-CI95 của các bảng workload tính từ mười seed 100–109, CI95 trạm đơn từ 15 seed 1–15. Các tỷ lệ 0% trong bảng workload là số đo làm tròn hoặc có 0 lượt từ chối trong cửa sổ quan sát. Với xác suất lý thuyết dương rất nhỏ, một mẫu hữu hạn vẫn có thể ghi nhận 0 lượt.
+The workload tables use ten seeds, 100–109, for their 95% CIs. The single-station CIs use 15 seeds, 1–15. A reported rejection rate of 0% in the workload tables can reflect rounding or zero observed rejections during the measurement window. A finite sample can have zero rejections even when the theoretical probability is positive and very small.
 
-### Câu 1. Khi tải tăng, thông lượng và độ trễ của ba kiến trúc thay đổi ra sao?
+### Question 1. How do throughput and latency change as load increases?
 
-Trong lưới E1 đã chạy, `knee` chỉ điểm ngay trước lần đầu X tăng dưới 2% giữa hai mức tải liên tiếp. Thiết kế mục 2.3 đặt các ngưỡng khác cho chất lượng phục vụ ở `D≤50 ms`, gồm `P_block<1%`, `R<100 ms`, `p99<300 ms` và `X≥0,95λ`. Trong bảng, tải đạt chuẩn được đối chiếu thêm với nghiệm dừng tại điểm tới hạn. Chênh lệch R giữa Loom và Bun được định lượng ở câu 2.
+On the E1 grid, the `knee` is the point immediately before the first increase in X of less than 2% between consecutive loads. Section 2.3 of the design specifies four service targets for `D≤50 ms`. They are `P_block<1%`, `R<100 ms`, `p99<300 ms`, and `X≥0.95λ`. The highest qualifying load in the table also takes the steady-state solution at critical load into account. Question 2 quantifies the difference in R between Loom and Bun.
 
-| Hệ / cấu hình | `γ` tại knee → `γ` xác nhận (req/s) | `X` tại knee / `X_max` (req/s) | `γ` đầu tiên có `P_block ≥ 1%` | `γ` cao nhất đạt đủ 4 ngưỡng (D=50 ms) |
+| System / configuration | `γ` at knee → next load confirming knee (req/s) | `X` at knee / `X_max` (req/s) | First `γ` with `P_block ≥ 1%` | Highest `γ` meeting all four targets (D=50 ms) |
 |---|---:|---:|---:|---:|
-| Event loop (`c = 1, K = 100`) | 1.000 → 1.200 | 987,9 / 1.000 | 1.000 (`1,31%`) | **800** |
-| Bun (`c = 8, K = 800, κ = 1,25`) | **7.000 → 8.000** | 6.364,8 / 6.400 | **7.000** (`9,23%`) | **6.000** |
-| Bun (`c = 8, K = 800, κ = 1,0`) | 8.000 → 10.000 | 7.883,5 / 8.000 | **8.000** (`1,28%`) | **7.000** |
-| Spring Loom (`c = 8, K = 800`) | 8.000 → 10.000 | 7.955,3 / 8.000 | **10.000** (`20,37%`) | **7.000** *(đối chiếu cả với nghiệm dừng)* |
+| Event loop (`c = 1, K = 100`) | 1,000 → 1,200 | 987.9 / 1,000 | 1,000 (`1.31%`) | **800** |
+| Bun (`c = 8, K = 800, κ = 1.25`) | **7,000 → 8,000** | 6,364.8 / 6,400 | **7,000** (`9.23%`) | **6,000** |
+| Bun (`c = 8, K = 800, κ = 1.0`) | 8,000 → 10,000 | 7,883.5 / 8,000 | **8,000** (`1.28%`) | **7,000** |
+| Spring Loom (`c = 8, K = 800`) | 8,000 → 10,000 | 7,955.3 / 8,000 | **10,000** (`20.37%`) | **7,000** *(including the steady-state check)* |
 
-- **Event loop đơn luồng (`c = 1`)** bão hòa sớm nhất do giới hạn một nhân: từ `γ = 1.000` lên `1.200 req/s`, `X` chỉ nhích từ `987,9` lên `995,8 req/s` (`+0,80%`), nên `knee` xuất hiện ngay tại **1.000 req/s** và mức tải tối đa đạt chuẩn vận hành là **800 req/s**.
-- Với cùng 8 core, cấu hình Bun `κ=1,25` có điểm gãy sớm hơn hai cấu hình `κ=1`.
-  1. **Bun `κ = 1,25` bão hòa đầu tiên:** giả định tăng nhu cầu CPU 25% hạ trần phục vụ xuống `6.400 req/s`, khiến hệ chạm `knee` ngay tại **7.000 req/s** (xác nhận ở `8.000 req/s` khi `X` chỉ tăng `6.364,8 → 6.373,8 req/s`, tức `+0,14%`), bị từ chối `9,23%` và `R = 163,04 ms` tại `7.000 req/s`; tải tối đa đạt bốn ngưỡng ở D=50 ms là **6.000 req/s**.
-  2. **Ở cùng `κ=1`**, Bun và Loom có cùng trần CPU 8.000 req/s. Ở đúng tải này, Bun ghi nhận 1,280% từ chối và R=103,57 ms. Cả hai chỉ số vượt ngưỡng ở mục 2.3 của thiết kế.
-  3. **Spring Loom ở tải tới hạn.** Tại `γ = 8.000 req/s`, Loom dùng một hàng chung cho 8 worker với sức chứa tổng `K = 800`. Trung bình đo được là `X = 7.955,3 req/s`, `R = 82,52 ms`, `p99 = 263,09 ms`; mười seed ghi 0 lượt từ chối trong cửa sổ. Nghiệm dừng M/M/8/800 cho `P_block = 0,126%` và `R = 100,36 ms`, vượt ngưỡng `R < 100 ms`. Trong lưới E1 hiện có, 7.000 req/s là mức tải cao nhất có căn cứ cho cả bốn ngưỡng khi đối chiếu với nghiệm dừng. [H1 · Đường cong thông lượng và knee](../results/figures/fig1_e1_throughput.png) · [H2 · Độ trễ R, p95, p99](../results/figures/fig2_latency.png)
+- **The single-threaded event loop (`c = 1`)** saturates first because it has one core. As `γ` rises from 1,000 to 1,200 req/s, `X` increases from 987.9 to 995.8 req/s (+0.80%). Its knee is therefore **1,000 req/s**, and the highest load meeting the service targets is **800 req/s**.
+- Among the eight-core systems, Bun with `κ=1.25` reaches its knee before either system with `κ=1`.
+  1. **Bun with `κ = 1.25` saturates first.** The assumed 25% increase in CPU demand lowers the service ceiling to `6,400 req/s`. The knee is **7,000 req/s**, confirmed when X rises from 6,364.8 to 6,373.8 req/s (+0.14%) at 8,000 req/s. At 7,000 req/s, Bun rejects 9.23% of requests and `R = 163.04 ms`. At D=50 ms, the highest load meeting all four targets is **6,000 req/s**.
+  2. **At `κ=1`**, Bun and Loom have the same CPU ceiling of 8,000 req/s. At this load, Bun records 1.280% rejections and R=103.57 ms. Both exceed the section 2.3 limits.
+  3. **Spring Loom at critical load.** At `γ = 8,000 req/s`, Loom has one shared queue for eight workers, with a total CPU station capacity of `K = 800`. The measured means are `X = 7,955.3 req/s`, `R = 82.52 ms`, and `p99 = 263.09 ms`. The ten seeds recorded zero rejections in the window. The M/M/8/800 steady-state solution gives `P_block = 0.126%` and `R = 100.36 ms`, which exceeds the `R < 100 ms` target. On the E1 grid, 7,000 req/s is the highest load supported by all four criteria when the steady-state solution is included. [Figure 1 · Throughput curves and knees](../results/figures/fig1_e1_throughput.png) · [Figure 2 · R, p95, and p99 latency](../results/figures/fig2_latency.png)
 
-### Câu 2. Ở cùng tổng năng lực, hàng chung (Loom) và hàng riêng (Bun) khác nhau bao nhiêu?
+### Question 2. At equal total capacity, how much do shared (Loom) and partitioned (Bun) queues differ?
 
-Các bảng ghép cặp theo seed. Với `κ=1`, so sánh `M/M/8/K` với tám hàng riêng cùng tổng sức chứa và công suất CPU. Với `κ=1,25`, chênh lệch gồm cả tác động của nhu cầu CPU lớn hơn của Bun theo giả định. `p` là p-value của kiểm định t hai phía theo cặp. Kích thước hiệu ứng `d_z` bằng hiệu trung bình (Loom trừ Bun) chia cho độ lệch chuẩn mẫu của hiệu trên mười seed.
+The tables pair observations by seed. At `κ=1`, the comparison is between `M/M/8/K` and eight independent queues with the same total capacity and CPU service rate. At `κ=1.25`, the difference also includes Bun's assumed additional CPU demand. Here, `p` is the p-value from a two-sided paired t-test. The effect size `d_z` is the mean difference (Loom minus Bun) divided by the sample standard deviation of the ten per-seed differences.
 
-| Điều kiện đối chiếu | Hệ | `X` trung bình [CI95] (req/s) | `P_block` [CI95] (%) | `R` trung bình [CI95] (ms) | Kiểm định ghép cặp (`Loom − Bun`) |
+| Comparison | System | Mean `X` [95% CI] (req/s) | `P_block` [95% CI] (%) | Mean `R` [95% CI] (ms) | Paired test (`Loom − Bun`) |
 |---|---|---:|---:|---:|---|
-| **Cùng năng lực (`κ = 1,0`)** · E3 (`γ = 7.000, c = 8, K = 160`) | Loom | 6.991,6 [6.968,4–7.014,9] | 0,000 [0,000–0,000] | 51,95 [51,72–52,19] | `ΔP_b = −0,91 đ.%` (`p = 2,35·10⁻⁸`) |
-| | Bun `κ=1` | 6.930,2 [6.903,2–6.957,2] | 0,909 [0,795–1,024] | 56,88 [56,58–57,18] | `ΔR = −4,93 ms` (`p = 2,69·10⁻¹⁴, d_z = −26,3`) |
-| **Cùng năng lực (`κ = 1,0`)** · E1 (`γ = 8.000, c = 8, K = 800`) | Loom | 7.955,3 [7.929,2–7.981,4] | 0,000 [0,000–0,000] | 82,52 [71,50–93,55] | `ΔP_b = −1,28 đ.%` (`p = 2,03·10⁻⁵`) |
-| | Bun `κ=1` | 7.883,5 [7.853,9–7.913,1] | 1,280 [0,922–1,639] | 103,57 [98,59–108,56] | `ΔR = −21,05 ms` (`p = 1,06·10⁻⁴, d_z = −2,07`) |
-| **Gồm chi phí luồng (`κ = 1,25`)** · E4 (`γ = 7.500, c = 8, K = 80`) | Loom | 7.500,7 [7.476,1–7.525,4] | 0,075 [0,023–0,128] | 52,83 [52,58–53,08] | `ΔP_b = −17,98 đ.%` (`p = 1,40·10⁻¹⁶`) |
-| | Bun `κ=1,25` | 6.148,6 [6.134,7–6.162,5] | 18,059 [17,793–18,325] | 58,77 [58,49–59,04] | `ΔR = −5,94 ms` (`p = 1,02·10⁻¹³, d_z = −22,6`) |
+| **Equal capacity (`κ = 1.0`)** · E3 (`γ = 7,000, c = 8, K = 160`) | Loom | 6,991.6 [6,968.4–7,014.9] | 0.000 [0.000–0.000] | 51.95 [51.72–52.19] | `ΔP_b = −0.91 percentage points` (`p = 2.35·10⁻⁸`) |
+| | Bun `κ=1` | 6,930.2 [6,903.2–6,957.2] | 0.909 [0.795–1.024] | 56.88 [56.58–57.18] | `ΔR = −4.93 ms` (`p = 2.69·10⁻¹⁴, d_z = −26.3`) |
+| **Equal capacity (`κ = 1.0`)** · E1 (`γ = 8,000, c = 8, K = 800`) | Loom | 7,955.3 [7,929.2–7,981.4] | 0.000 [0.000–0.000] | 82.52 [71.50–93.55] | `ΔP_b = −1.28 percentage points` (`p = 2.03·10⁻⁵`) |
+| | Bun `κ=1` | 7,883.5 [7,853.9–7,913.1] | 1.280 [0.922–1.639] | 103.57 [98.59–108.56] | `ΔR = −21.05 ms` (`p = 1.06·10⁻⁴, d_z = −2.07`) |
+| **Including thread overhead (`κ = 1.25`)** · E4 (`γ = 7,500, c = 8, K = 80`) | Loom | 7,500.7 [7,476.1–7,525.4] | 0.075 [0.023–0.128] | 52.83 [52.58–53.08] | `ΔP_b = −17.98 percentage points` (`p = 1.40·10⁻¹⁶`) |
+| | Bun `κ=1.25` | 6,148.6 [6,134.7–6,162.5] | 18.059 [17.793–18.325] | 58.77 [58.49–59.04] | `ΔR = −5.94 ms` (`p = 1.02·10⁻¹³, d_z = −22.6`) |
 
-- **Khi `κ=1`.** Tại 7.000 req/s, K=160, hàng chung có X cao hơn 61,45 req/s và R thấp hơn 4,93 ms (CI95 của mức giảm 4,80–5,06 ms). Chênh lệch tỷ lệ từ chối là 0,909 điểm phần trăm. Một lượt đến hàng riêng đang đầy có thể bị từ chối trong lúc worker khác còn chỗ.
-- **Khi tính cả `κ = 1,25` (trần Bun còn `6.400 req/s`):** dưới tải `γ = 7.500 req/s, K = 80`, Bun đã rơi vào vùng quá tải (`ρ_eff = 1,172`) nên từ chối tới `18,059%` (kể cả khi dùng thời gian CPU tất định `det` vẫn từ chối `15,360%`), trong khi Loom (`ρ = 0,9375`) chỉ từ chối `0,075%` ở `exp` và ghi nhận 0 lượt từ chối ở `det`. [So sánh trực tiếp Loom và Bun](../results/figures/loom_vs_bun.png) · [H3 · Xác suất từ chối](../results/figures/fig3_blocking.png)
+- **At `κ=1`**, with 7,000 req/s and K=160, the shared queue delivers 61.45 more req/s and lowers R by 4.93 ms (95% CI for the reduction, 4.80–5.06 ms). Its rejection rate is lower by 0.909 percentage points. With partitioned queues, a request can reach a full queue even when another worker has space.
+- **At `κ = 1.25`**, Bun's ceiling is `6,400 req/s`. With `γ = 7,500 req/s` and `K = 80`, Bun is overloaded (`ρ_eff = 1.172`) and rejects 18.059% of requests under exponential CPU service. With deterministic service (`det`) it still rejects 15.360%. Loom (`ρ = 0.9375`) rejects 0.075% under exponential service (`exp`) and records zero rejections under `det`. [Direct comparison of Loom and Bun](../results/figures/loom_vs_bun.png) · [Figure 3 · Rejection probability](../results/figures/fig3_blocking.png)
 
-### Câu 3. Sức chứa K và số worker c ảnh hưởng đến từ chối và độ trễ ra sao?
+### Question 3. How do capacity K and worker count c affect rejection and latency?
 
-Thí nghiệm `e2_capacity_delay.csv` tách bạch hai chiều tài nguyên tại cùng tải đến `γ = 7.500 req/s`:
+The experiment in `e2_capacity_delay.csv` varies two resources independently at the same arrival rate, `γ = 7,500 req/s`.
 
-**a) Tác động của mở rộng bộ đệm `K` (`c = 8` cố định, `K` tăng từ `16` lên `800`, CPU phân phối mũ `exp`):**
+**a) Increasing buffer capacity `K` from `16` to `800` with `c = 8` and exponential CPU service (`exp`)**
 
-| Hệ (`γ = 7.500, c = 8`) | Chế độ tải so với trần | `P_block` (`K = 16 → 80 → 800`) | `R` trung bình (`K = 16 → 80 → 800`) |
+| System (`γ = 7,500, c = 8`) | Load relative to ceiling | `P_block` (`K = 16 → 80 → 800`) | Mean `R` (`K = 16 → 80 → 800`) |
 |---|---|---|---|
-| Spring Loom (`X_max = 8.000`) | Dưới trần (`ρ = 0,9375 < 1`) | **5,617% → 0,075% → 0,000%** | **51,54 → 52,83 → 52,87 ms** (`+1,33 ms`) |
-| Bun `κ = 1,25` (`X_max = 6.400`) | Vượt trần (`ρ = 1,1719 > 1`) | **38,721% → 18,059% → 15,269%** | **52,19 → 58,77 → 169,26 ms** (`+117,07 ms`) |
+| Spring Loom (`X_max = 8,000`) | Below ceiling (`ρ = 0.9375 < 1`) | **5.617% → 0.075% → 0.000%** | **51.54 → 52.83 → 52.87 ms** (`+1.33 ms`) |
+| Bun `κ = 1.25` (`X_max = 6,400`) | Above ceiling (`ρ = 1.1719 > 1`) | **38.721% → 18.059% → 15.269%** | **52.19 → 58.77 → 169.26 ms** (`+117.07 ms`) |
 
-Ở cùng tải đến, kết quả tùy thuộc vào công suất CPU.
-- **Loom ở dưới trần CPU.** `P_block` quan sát được bằng 5,617% ở K=16 và 0,075% ở K=80. Các lượt chạy ở K=200 và 800 ghi 0 lượt từ chối. Với M/M/c/K hữu hạn và λ>0, xác suất đầy theo nghiệm dừng vẫn dương.
-- **Bun ở trên trần CPU.** Cận dưới dài hạn của tỷ lệ từ chối là `1 − 6.400/7.500 = 14,67%`. Mở rộng K từ 200 tới 800 làm tỷ lệ quan sát giảm từ 15,28% xuống 15,27%, còn R tăng từ 75,13 lên 169,26 ms. Với CPU xác định ở K=800, tỷ lệ đo là 14,76% và R=171,56 ms.
+At the same arrival rate, the results depend on the available CPU service rate.
 
-**b) Tác động của tăng số nhân `c` (`K = 200` cố định, `c ∈ {1, 2, 4, 8, 16}`, CPU `exp`):**
+- **Loom below its CPU ceiling.** The observed `P_block` is 5.617% at K=16 and 0.075% at K=80. Runs at K=200 and 800 record zero rejections. For finite M/M/c/K and λ>0, the steady-state probability of a full station is positive.
+- **Bun above its CPU ceiling.** The long-run rejection fraction has a lower bound of `1 − 6,400/7,500 = 14.67%`. Increasing K from 200 to 800 reduces the observed fraction from 15.28% to 15.27%, while R increases from 75.13 to 169.26 ms. With deterministic CPU service at K=800, the measured rejection rate is 14.76% and R=171.56 ms.
 
-| Số worker `c` | `X` Hàng chung / Bun `κ=1,25` (req/s) | `P_block` Hàng chung / Bun (%) | `R` Hàng chung / Bun (ms) | `U` Hàng chung / Bun (%) |
+**b) Increasing the core count `c ∈ {1, 2, 4, 8, 16}` with `K = 200` and exponential CPU service (`exp`)**
+
+| Worker count `c` | `X` shared / Bun `κ=1.25` (req/s) | `P_block` shared / Bun (%) | `R` shared / Bun (ms) | `U` shared / Bun (%) |
 |---:|---:|---:|---:|---:|
-| `c = 1` | 991,7 / 792,0 | 86,79 / 89,45 | 252,03 / 302,82 | 100,00 / 100,00 |
-| `c = 2` | 1.995,1 / 1.592,7 | 73,41 / 78,77 | 150,11 / 175,26 | 100,00 / 100,00 |
-| `c = 4` | 3.990,6 / 3.190,2 | 46,83 / 57,48 | 100,10 / 112,03 | 100,00 / 100,00 |
-| `c = 8` | **7.495,5** / 6.359,4 | **0,00** / 15,28 | **52,92** / 75,13 | 94,09 / 99,73 |
-| `c = 16` | 7.504,9 / **7.500,6** | 0,00 / **0,06** | 51,23 / **53,23** | 46,98 / 58,72 |
+| `c = 1` | 991.7 / 792.0 | 86.79 / 89.45 | 252.03 / 302.82 | 100.00 / 100.00 |
+| `c = 2` | 1,995.1 / 1,592.7 | 73.41 / 78.77 | 150.11 / 175.26 | 100.00 / 100.00 |
+| `c = 4` | 3,990.6 / 3,190.2 | 46.83 / 57.48 | 100.10 / 112.03 | 100.00 / 100.00 |
+| `c = 8` | **7,495.5** / 6,359.4 | **0.00** / 15.28 | **52.92** / 75.13 | 94.09 / 99.73 |
+| `c = 16` | 7,504.9 / **7,500.6** | 0.00 / **0.06** | 51.23 / **53.23** | 46.98 / 58.72 |
 
-Tăng c nâng trần CPU tuyến tính khi giữ nguyên s và κ. Với c=1, 2, 4, thông lượng đo được xấp xỉ gấp đôi sau mỗi lần gấp đôi c. Hàng chung ở c=8 ghi 0 lượt từ chối và R=52,92 ms. Với Bun `κ=1,25`, ở c=16, K hiệu dụng là 192 chỗ, tỷ lệ từ chối là 0,064% và R=53,23 ms. [H6 · Từ chối theo sức chứa và số worker](../results/figures/fig6_capacity.png) · [Độ nhạy theo c](../results/figures/sensitivity_c.png)
+Increasing c raises the CPU ceiling linearly when s and κ stay fixed. At c=1, 2, and 4, measured throughput approximately doubles each time c doubles. The shared queue records zero rejections at c=8 and R=52.92 ms. For Bun with `κ=1.25` and c=16, the effective K is 192 places, the rejection rate is 0.064%, and R=53.23 ms. [Figure 6 · Rejection by capacity and worker count](../results/figures/fig6_capacity.png) · [Sensitivity to c](../results/figures/sensitivity_c.png)
 
-### Câu 4. Độ trễ I/O ảnh hưởng đến thời gian phản hồi và thông lượng thế nào?
+### Question 4. How does I/O delay affect response time and throughput?
 
-Ở 6.000 req/s, c=8 và K=160, dữ liệu E3 của chương trình gồm các lát cắt thay đổi từng yếu tố.
+At 6,000 req/s, c=8, and K=160, the runner's E3 data shows the effect of varying one factor at a time.
 
-1. **Quét độ trễ I/O `D ∈ {10, 50, 200} ms` (giữ `s = 1 ms`):**
-   - Ở Loom, R tăng từ 11,23 lên 51,41 rồi 199,73 ms. `W_CPU` đo trực tiếp xấp xỉ 1,19 ms ở cả ba mức. X tương ứng là 6.002,4, 6.001,3 và 5.982,3 req/s. U bằng 75,34% ở cả ba mức.
-   - Ở Bun `κ=1,25`, R tăng từ 20,73 lên 60,97 rồi 212,26 ms. `W_CPU` đo được khoảng 10,7 ms. X lần lượt bằng 5.848,1, 5.848,7 và 5.851,0 req/s, U bằng 91,76%.
-   - Theo mô hình dừng với I/O vô hạn, tăng D làm R tăng theo `R=W_CPU+D` và giữ nguyên trần CPU. Phép quét hiện tại đo X ở một tải. Khi `D=200 ms`, Bảng 1 của thiết kế chuyển ngưỡng độ trễ sang `W_CPU<50 ms`, `p99(W_CPU)<250 ms`. Các CSV của phiên bản này chỉ có p99 toàn hành trình. [H5 · Độ trễ theo D](../results/figures/fig5_io_delay.png)
+1. **I/O delay sweep, `D ∈ {10, 50, 200} ms`, with `s = 1 ms`.**
+   - For Loom, R increases from 11.23 to 51.41 to 199.73 ms. The directly measured `W_CPU` stays near 1.19 ms at all three levels. The corresponding X values are 6,002.4, 6,001.3, and 5,982.3 req/s. U is 75.34% at all three levels.
+   - For Bun with `κ=1.25`, R increases from 20.73 to 60.97 to 212.26 ms. Measured `W_CPU` is about 10.7 ms. The corresponding X values are 5,848.1, 5,848.7, and 5,851.0 req/s, and U is 91.76%.
+   - In the steady-state model with unlimited I/O capacity, increasing D raises R according to `R=W_CPU+D` and leaves the CPU ceiling unchanged. This sweep measures X at one offered load. At `D=200 ms`, Table 1 of the design uses CPU latency targets of `W_CPU<50 ms` and `p99(W_CPU)<250 ms`. The CSV files in this release provide only end-to-end p99 latency. [Figure 5 · Latency by D](../results/figures/fig5_io_delay.png)
 
-2. **Quét thời gian phục vụ CPU `s ∈ {0,5; 1,0; 2,0} ms` (giữ `D = 50 ms, γ = 6.000 req/s`):**
-   - Khi `s` tăng từ `0,5 ms` (miền I/O-bound: `U_CPU = 37,65%` ở Loom, `47,07%` ở Bun; `X ≈ 6.001 req/s`, ghi 0 lượt từ chối) lên `2,0 ms` (miền CPU-bound quá tải: trần CPU sụt còn `4.000 req/s` ở Loom và `3.200 req/s` ở Bun), thông lượng sụt mạnh xuống **3.991,9 req/s** ở Loom (`P_block = 33,49%`, `W_q = 37,57 ms`) và **3.191,5 req/s** ở Bun (`P_block = 46,83%`, `W_q = 44,80 ms`). [Độ nhạy theo thời gian phục vụ CPU s](../results/figures/sensitivity_s.png)
+2. **CPU service time sweep, `s ∈ {0.5, 1.0, 2.0} ms`, with `D = 50 ms` and `γ = 6,000 req/s`.**
+   - At `s = 0.5 ms`, the system is I/O-bound. CPU utilization is 37.65% for Loom and 47.07% for Bun, throughput is about 6,001 req/s, and the runs record zero rejections. At `s = 2.0 ms`, both systems become CPU-bound and overloaded. Their CPU ceilings fall to 4,000 req/s for Loom and 3,200 req/s for Bun. Measured throughput falls to **3,991.9 req/s** for Loom (`P_block = 33.49%`, `W_q = 37.57 ms`) and **3,191.5 req/s** for Bun (`P_block = 46.83%`, `W_q = 44.80 ms`). [Sensitivity to CPU service time s](../results/figures/sensitivity_s.png)
 
-**Biên độ độ nhạy trên các lát cắt thay từng yếu tố (OFAT)**
-- Với thông lượng `X`: `γ (7.767 req/s) > c (6.709) > C (6.037) > s (2.810) > K (1.770) > κ (1.613) ≫ D (20,0)`.
-- Với thời gian phản hồi `R` ở hệ mở: `c (249,6 ms) > D (191,5 ms) > γ (122,1 ms) > K (119,6 ms) > s (46,2 ms) > κ (18,8 ms)` (riêng hệ kín khi `K = ∞`, tăng `C` tới `5.000` tạo biên độ `4.897 ms`).
+**Ranges across the one-factor-at-a-time (OFAT) sweeps**
 
-### Câu 5. Kết quả mô phỏng phù hợp với dự đoán hàng đợi ở mức nào?
+- For throughput `X`, the ranges in req/s are `γ (7,767) > c (6,709) > C (6,037) > s (2,810) > K (1,770) > κ (1,613) ≫ D (20.0)`.
+- For open-system response time `R`, the ranges in ms are `c (249.6) > D (191.5) > γ (122.1) > K (119.6) > s (46.2) > κ (18.8)`. In the closed system with `K = ∞`, raising `C` to `5,000` gives a range of `4,897 ms`.
 
-Trong 18 trường hợp H8, sai số tương đối lớn nhất của X là 0,193% (M/M/c/K tải cao). Sai số lớn nhất của W và L lần lượt là 1,307% và 1,438% (M/M/1 ở ρ=0,85). Cả ba CI95 của W ở M/M/∞ nằm phía trên giá trị lý thuyết 50 ms. Mạng hai trạm có sai lệch lớn hơn tại tải tới hạn, như trường hợp Loom, K=800 ở trên. [Bảng kiểm chứng 18 dòng](../results/verification_summary.csv) · [H8 theo từng mô hình](../results/figures/fig8_verification.md)
+### Question 5. How closely does the simulation match queueing predictions?
 
-### Câu 6. Thông lượng đo được gần trần CPU danh nghĩa đến mức nào?
+Across the 18 cases in Figure 8, the largest relative error for X is 0.193% (M/M/c/K at high load). The largest errors for W and L are 1.307% and 1.438%, respectively (M/M/1 at ρ=0.85). All three 95% CIs for W in M/M/∞ lie above the theoretical value of 50 ms. The two-station network shows a larger deviation at critical load, as in the Loom case with K=800 above. [18-row verification table](../results/verification_summary.csv) · [Figure 8 · Verification by model](../results/figures/fig8_verification.md)
 
-Tại mức tải cao nhất `γ=10.000 req/s` của E1, thông lượng trung bình của cả bốn cấu hình lệch dưới 0,99% so với trần danh nghĩa.
+### Question 6. How close is measured throughput to the nominal CPU ceiling?
 
-| Hệ / cấu hình | `X` đo tại `γ = 10.000` [CI95] (req/s) | Trần lý thuyết `X_max` (req/s) | Độ lệch so với `X_max` |
+At the highest E1 load, `γ=10,000 req/s`, the mean throughput of each of the four configurations is within 0.99% of its nominal ceiling.
+
+| System / configuration | Measured `X` at `γ = 10,000` [95% CI] (req/s) | Theoretical ceiling `X_max` (req/s) | Deviation from `X_max` |
 |---|---:|---:|---:|
-| Event loop (`c = 1, s = 1 ms`) | 990,2 [979,1–1.001,2] | `1 / s = 1.000` | −0,98% |
-| Spring Loom (`c = 8, s = 1 ms`) | 7.965,7 [7.947,7–7.983,8] | `c / s = 8.000` | −0,43% |
-| Bun (`N = 8, κ = 1,0, s = 1 ms`) | 7.966,6 [7.949,0–7.984,2] | `N / s = 8.000` | −0,42% |
-| Bun (`N = 8, κ = 1,25, s = 1 ms`) | 6.377,4 [6.362,9–6.392,0] | `N / (κ·s) = 6.400` | −0,35% |
+| Event loop (`c = 1, s = 1 ms`) | 990.2 [979.1–1,001.2] | `1 / s = 1,000` | −0.98% |
+| Spring Loom (`c = 8, s = 1 ms`) | 7,965.7 [7,947.7–7,983.8] | `c / s = 8,000` | −0.43% |
+| Bun (`N = 8, κ = 1.0, s = 1 ms`) | 7,966.6 [7,949.0–7,984.2] | `N / s = 8,000` | −0.42% |
+| Bun (`N = 8, κ = 1.25, s = 1 ms`) | 6,377.4 [6,362.9–6,392.0] | `N / (κ·s) = 6,400` | −0.35% |
 
-Trong phép quét `κ` riêng của E3 tại `γ = 7.000 req/s, c = 8, K = 160`, khi `κ` tăng qua `1,0 → 1,25 → 1,5`, thông lượng Bun giảm từ **6.930,2** xuống **6.279,9** rồi **5.317,5 req/s** (bám sát trần `N/(κ·s) = 5.333,3 req/s` ở `κ = 1,5`, lệch `0,30%`), đồng thời `P_block` tăng mạnh từ `0,91%` lên `10,32%` rồi `24,06%`. [Độ nhạy theo κ](../results/figures/sensitivity_kappa.png)
+The separate E3 sweep varies `κ` at `γ = 7,000 req/s, c = 8, K = 160`. As `κ` increases from `1.0` to `1.25` to `1.5`, Bun throughput falls from **6,930.2** to **6,279.9** to **5,317.5 req/s**. The final value is within 0.30% of the `N/(κ·s) = 5,333.3 req/s` ceiling at `κ = 1.5`. The corresponding `P_block` values rise from 0.91% to 10.32% to 24.06%. [Sensitivity to κ](../results/figures/sensitivity_kappa.png)
 
-**Quá độ tại `ρ=1`.** Ở Loom, `λ=8.000 req/s`, `K=800`, bỏ 22.500 trong 45.000 lượt để khởi động. X đo được 7.955,3 req/s so với 7.989,95 theo nghiệm dừng. R đo được 82,52 ms, thấp hơn nghiệm 100,36 ms khoảng 17,77%. `L_CPU=261,99` so với nghiệm 402,38. Hàng lớn ở đúng tải tới hạn cần quan sát dài hơn để đánh giá hội tụ. Bộ dữ liệu hiện có chưa đủ xác nhận ngưỡng R ở tải này.
+**Transient behavior at `ρ=1`.** For Loom at `λ=8,000 req/s` and `K=800`, the runner discards 22,500 of the 45,000 requests as warm-up. Measured X is 7,955.3 req/s and the steady-state value is 7,989.95 req/s. Measured R is 82.52 ms, about 17.77% below the steady-state value of 100.36 ms. Measured `L_CPU` is 261.99 and the steady-state value is 402.38. A large queue at critical load requires a longer observation window to assess convergence. The available data are insufficient to confirm the R target at this load.
 
-### Câu 7. Với C lớn hơn K, thành phần chu kỳ lỗi ảnh hưởng đến quan hệ Little thế nào?
+### Question 7. When C exceeds K, how does the retry cycle affect Little's law?
 
-Ở hệ kín E2 với `z=0`, các client lần lượt trải qua chu kỳ thành công hoặc chờ gửi lại sau lỗi, `t_err=10 ms`. Mỗi seed cho một ước lượng `Ĉ = X_ok·R_ok + X_err·t_err`. Bảng ghi CI95 của trung bình mười ước lượng và tỷ lệ từ chối theo mẫu số của runner.
+In the closed E2 system with `z=0`, each client either completes a successful cycle or waits `t_err=10 ms` before retrying after rejection. Each seed produces an estimate `Ĉ = X_ok·R_ok + X_err·t_err`. The table gives 95% CIs for the mean of the ten estimates and rejection fractions calculated with the runner's denominator.
 
-| Cấu hình hệ kín | `P_block` ở `C = 1.500` | `P_block` ở `C = 5.000` | `X · R` (trong server) ở `C = 5.000` [CI95] | `X · R + X_err · t_err` ở `C = 5.000` [CI95] | Lệch so với `5.000` |
+| Closed configuration | `P_block` at `C = 1,500` | `P_block` at `C = 5,000` | `X · R` (in the server) at `C = 5,000` [95% CI] | `X · R + X_err · t_err` at `C = 5,000` [95% CI] | Deviation from `5,000` |
 |---|---:|---:|---:|---:|---:|
-| Event loop · `K = 200` | 99,22% | 99,80% | 234,09 [233,18–235,01] | 5.032,30 [5.031,37–5.033,22] | **+0,65%** |
-| Event loop · `K = ∞` | 0,00% | 0,00% | **5.000,03 [4.998,68–5.001,38]** | 5.000,03 [4.998,68–5.001,38] | **+0,00%** |
-| Bun `κ=1,25` · `K = 800` | 85,62% | 98,39% | 1.096,05 [1.091,59–1.100,51] | 4.992,29 [4.985,14–4.999,44] | **−0,15%** |
-| Bun `κ=1,25` · `K = ∞` | 0,00% | 0,00% | **4.991,82 [4.988,44–4.995,19]** | 4.991,82 [4.988,44–4.995,19] | **−0,16%** |
-| Spring Loom · `K = 800` | 79,07% | 97,95% | 1.180,59 [1.177,19–1.184,00] | 4.996,38 [4.987,16–5.005,60] | **−0,07%** |
-| Spring Loom · `K = ∞` | 0,00% | 0,00% | **5.000,72 [4.998,78–5.002,65]** | 5.000,72 [4.998,78–5.002,65] | **+0,01%** |
+| Event loop · `K = 200` | 99.22% | 99.80% | 234.09 [233.18–235.01] | 5,032.30 [5,031.37–5,033.22] | **+0.65%** |
+| Event loop · `K = ∞` | 0.00% | 0.00% | **5,000.03 [4,998.68–5,001.38]** | 5,000.03 [4,998.68–5,001.38] | **+0.00%** |
+| Bun `κ=1.25` · `K = 800` | 85.62% | 98.39% | 1,096.05 [1,091.59–1,100.51] | 4,992.29 [4,985.14–4,999.44] | **−0.15%** |
+| Bun `κ=1.25` · `K = ∞` | 0.00% | 0.00% | **4,991.82 [4,988.44–4,995.19]** | 4,991.82 [4,988.44–4,995.19] | **−0.16%** |
+| Spring Loom · `K = 800` | 79.07% | 97.95% | 1,180.59 [1,177.19–1,184.00] | 4,996.38 [4,987.16–5,005.60] | **−0.07%** |
+| Spring Loom · `K = ∞` | 0.00% | 0.00% | **5,000.72 [4,998.78–5,002.65]** | 5,000.72 [4,998.78–5,002.65] | **+0.01%** |
 
-- **Sức chứa rất lớn.** Với `K=10⁹` và tối đa 5.000 client, dung lượng CPU đủ cho toàn bộ client, nên hệ kín không có từ chối do đầy. Khi `z=0`, quan hệ dừng là `X·R=C`. Ở C=5.000, Loom cho trung bình của tích theo từng seed là 5.000,72.
-- **Khi `C > K` hữu hạn.** Trong trạng thái dừng, `L_CPU ≤ K`, `L_IO = X·D` và `X ≤ X_max`. Do đó `K + X_max·D` là cận trên của số khách **trung bình** ở hai trạm. Giá trị cận lần lượt là 250 ở Event Loop, 1.120 ở Bun và 1.200 ở Loom. Số khách tức thời tại I/O có thể dao động vượt giá trị trung bình. Ở `C = 5.000`, tích `X·R` của ba hệ lần lượt bằng 234,1, 1.096,1 và 1.180,6 khách. Phần còn lại thuộc chu kỳ chờ gửi lại sau lỗi `X_err·t_err`. Trung bình theo seed của tổng hai tích lệch `C` tối đa 0,646% trên 30 cấu hình. [H7 · Định luật Little và tỷ lệ lỗi hệ kín](../results/figures/fig7_closed_loop.png)
+- **Very large capacity.** With `K=10⁹` and at most 5,000 clients, the CPU station can hold the entire population. The closed system has zero rejections from a full station. At `z=0`, the steady-state relationship is `X·R=C`. At C=5,000, the mean of the per-seed products for Loom is 5,000.72.
+- **When `C > K` and K is finite.** In steady state, `L_CPU ≤ K`, `L_IO = X·D`, and `X ≤ X_max`. Therefore `K + X_max·D` bounds the **mean** number of clients in the two stations. The bounds are 250 for the event loop, 1,120 for Bun, and 1,200 for Loom. Instantaneous I/O occupancy can exceed its mean. At `C = 5,000`, the products `X·R` for the three systems are 234.1, 1,096.1, and 1,180.6 clients, respectively. The remaining clients are waiting to retry, represented by `X_err·t_err`. The mean across seeds of the sum of the two products deviates from `C` by at most 0.646% across the 30 configurations. [Figure 7 · Little's law and closed-system rejection rates](../results/figures/fig7_closed_loop.png)
 
-### Nút thắt quan sát được và hai kịch bản mở rộng
+### Observed bottlenecks and two extended scenarios
 
-1. **Nghẽn tại hàng đợi CPU cơ sở (`E1`):** với trạm I/O vô hạn `M/M/∞`, I/O chỉ đóng vai trò đường trễ trung bình `D` mà không bao giờ tạo hàng chờ. Toàn bộ thời gian xếp hàng `W_q` và từ chối hình thành tại **trạm CPU**. Ở Event loop (`c = 1, K = 100`), khi `γ` bước qua ngưỡng `1.000 → 1.200 req/s`, mức bận CPU chạm trần `99,07% → 100,00%`, độ dài trung bình ở trạm CPU nhảy từ `53,28` lên `94,93` chỗ (sát trần `K = 100`), kéo `R` từ `104,15` lên `145,56 ms`, `p99` từ `293,04` lên `328,96 ms` và `P_block` từ `1,31%` lên `17,05%`. Ở hệ 8 core, một hàng chung của Loom luôn cân bằng tải tức thời cho worker rảnh đầu tiên, trong khi 8 hàng riêng của Bun để xảy ra hiện tượng hàng cục bộ đầy sớm ngay cả khi tổng `U < 100%`. [H4 · Bản đồ nhiệt hiệu suất CPU U](../results/figures/fig4_utilization.png)
-2. **Giới hạn kết nối backend (S8).** Với `γ = 7.000 req/s, c = 8, K = 400`, trạm I/O có 300 chỗ phục vụ, từ chối khi đầy và không có hàng chờ. Công thức Erlang-B cho trạm độc lập đòi hỏi dòng đến Poisson. Trong mạng nối tiếp, dòng đến backend là dòng ra của trạm CPU hữu hạn. Với `D = 50 ms`, trần thông lượng trung bình của backend là `300/D = 6.000 req/s`. Số kết nối I/O bận trung bình là 295,18 ở Loom và 291,64 ở Bun; tỷ lệ từ chối gộp của CPU và I/O lần lượt là 16,42% và 17,10%. Ở Bun với `κ = 1,25`, CPU bận 99,92% và `R = 101,52 ms`. Ở Loom, CPU bận 87,98% và `R = 52,10 ms`. Dữ liệu lưu tổng lượt từ chối của hai trạm. [S8 · Giới hạn kết nối backend](../results/figures/s8_backend.png)
-3. **Nghẽn đầu hàng (Head-of-Line Blocking) do tác vụ CPU nặng (`S10`):** tại `γ = 900 req/s` khi có `5%` request mang thời gian CPU trung bình gấp `20` lần (`20 ms` thay vì `1 ms`, làm thời gian phục vụ trung bình mỗi request tăng lên `0,95 × 1 + 0,05 × 20 = 1,95 ms`), trần thông lượng của Event loop `c = 1` sụt từ `1.000` xuống còn `1 / 0,00195 ≈ 512,8 req/s`. Một tác vụ CPU dài chiếm giữ worker duy nhất làm toàn bộ các request ngắn phía sau dồn ứ: Event loop đạt `U = 100%`, `X = 513,98 req/s`, từ chối **42,77%**, `R = 432,44 ms` và `p99 = 736,30 ms`. Ngược lại, trên Spring Loom (`c = 8, K = 800`), khi một vài carrier thread bận xử lý tác vụ dài thì các carrier thread còn lại vẫn tiếp tục rút các request ngắn từ hàng chung (`U = 22,04%`), ghi nhận 0 lượt từ chối, `R = 52,15 ms` và `p99 = 233,84 ms` (lưu ý hai cấu hình S10 trong runner khác nhau cả về `c` và `K`; muốn tách riêng hiệu ứng cô lập luồng ở cùng một hệ cần so thêm với cấu hình `heavy_prob = 0` tương ứng). [S10 · Tác vụ CPU dài](../results/figures/s10_long_cpu.png)
+1. **CPU queue congestion in the baseline (`E1`).** The infinite-server `M/M/∞` I/O station adds a mean delay `D` without queueing. All queueing time `W_q` and all rejections arise at the **CPU station**. For the event loop (`c = 1, K = 100`), increasing `γ` from 1,000 to 1,200 req/s raises CPU utilization from 99.07% to 100.00%. Mean CPU occupancy increases from 53.28 to 94.93 places, close to `K = 100`. R rises from 104.15 to 145.56 ms, p99 from 293.04 to 328.96 ms, and `P_block` from 1.31% to 17.05%. With eight cores, Loom's shared queue gives the next job to the first available worker. With Bun's eight separate queues, a local queue can fill even when total `U < 100%`. [Figure 4 · CPU utilization heatmap](../results/figures/fig4_utilization.png)
+2. **Backend connection limit (S8).** At `γ = 7,000 req/s, c = 8, K = 400`, the I/O station has 300 service places and rejects arrivals when full, with no waiting queue. The Erlang-B formula for an isolated station assumes Poisson arrivals. In this tandem network, the backend receives departures from the finite CPU station. At `D = 50 ms`, the backend's mean throughput ceiling is `300/D = 6,000 req/s`. The mean number of busy I/O connections is 295.18 for Loom and 291.64 for Bun, and the combined CPU and I/O rejection rates are 16.42% and 17.10%, respectively. For Bun with `κ = 1.25`, CPU utilization is 99.92% and `R = 101.52 ms`. For Loom, CPU utilization is 87.98% and `R = 52.10 ms`. The CSV records the total rejections across both stations. [S8 · Backend connection limit](../results/figures/s8_backend.png)
+3. **Head-of-line blocking from long CPU jobs (`S10`).** At `γ = 900 req/s`, 5% of requests have 20 times the baseline mean CPU demand (20 ms versus 1 ms). The mean service time per request increases to `0.95 × 1 + 0.05 × 20 = 1.95 ms`. The throughput ceiling for the single-worker event loop drops from 1,000 to `1 / 0.00195 ≈ 512.8 req/s`. A long CPU job occupies the sole worker, so short requests behind it accumulate. The event loop reaches `U = 100%` and `X = 513.98 req/s`, rejects **42.77%** of requests, and records `R = 432.44 ms` and `p99 = 736.30 ms`. On Spring Loom (`c = 8, K = 800`), when some carrier threads are busy with long jobs, the others keep taking short requests from the shared queue (`U = 22.04%`). Loom records zero rejections, `R = 52.15 ms`, and `p99 = 233.84 ms`. The two S10 configurations differ in both `c` and `K`. Isolating the effect of long jobs within the same system requires a comparison against the corresponding `heavy_prob = 0` configuration. [S10 · Long CPU jobs](../results/figures/s10_long_cpu.png)

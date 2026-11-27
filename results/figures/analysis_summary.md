@@ -1,6 +1,6 @@
-# Phân tích kết quả DES
+# DES results analysis
 
-## Đầu ra của lần chạy
+## Run outputs
 
 - [fig1_e1_throughput.png](fig1_e1_throughput.png)
 - [fig1_e1_throughput.pdf](fig1_e1_throughput.pdf)
@@ -30,182 +30,182 @@
 - [s10_long_cpu.pdf](s10_long_cpu.pdf)
 - [fig8_verification.md](fig8_verification.md)
 
-## Phạm vi dữ liệu và ghi chú xử lý
+## Data coverage and processing notes
 
-- e2_capacity_delay.csv có 2 dòng điểm gốc dùng chung giữa các nhánh quét (28 cấu hình tham số phân biệt trên 30 dòng CSV); đã gộp điểm trùng khớp.
-- e3_loom_vs_bun_sensitivity.csv có 2 dòng điểm gốc dùng chung giữa các nhánh quét (14 cấu hình tham số phân biệt trên 16 dòng CSV); đã gộp điểm trùng khớp.
-- Hình 3 dùng lát cắt K tại γ=7500 req/s. Hai lát cắt theo γ và K là hai phép quét độc lập.
-- Hình 7 dùng t_err = 10 ms và z = 0 theo cấu hình hệ kín trong runner (thiết kế E2).
+- e2_capacity_delay.csv contains 2 duplicate baseline rows shared by parameter sweeps. Merging matching rows leaves 28 distinct configurations from 30 CSV rows.
+- e3_loom_vs_bun_sensitivity.csv contains 2 duplicate baseline rows shared by parameter sweeps. Merging matching rows leaves 14 distinct configurations from 16 CSV rows.
+- Figure 3 uses the K sweep at γ=7500 req/s. The γ and K sweeps are independent.
+- Figure 7 uses t_err = 10 ms and z = 0 from the benchmark's closed-loop configuration (design E2).
 
-## Bão hòa và nút cổ chai
+## Saturation and bottlenecks
 
-Bộ phân tích quy ước knee là mức tải ngay trước bước đầu có Xᵢ < 1,02·Xᵢ₋₁ khi tăng γ. Kết quả phụ thuộc khoảng cách giữa các mức tải. Cột cuối dùng bốn ngưỡng hệ mở tại bảng 1 của Design.pdf: P_block < 1%, X ≥ 0,95·γ và hai ngưỡng độ trễ. Khi D ≤ 50 ms dùng R trung bình < 100 ms và p99(R) < 300 ms. Khi D = 200 ms dùng W_CPU trung bình < 50 ms và p99(W_CPU) < 250 ms.
+The knee is the load level immediately before the first increase in γ for which Xᵢ < 1.02·Xᵢ₋₁. Its location depends on the spacing of the tested loads. The final column applies all four open-loop thresholds from Table 1 of Design.pdf. Two are P_block < 1% and X ≥ 0.95·γ. The other two depend on latency. For D ≤ 50 ms, mean R must be below 100 ms and p99(R) below 300 ms. For D = 200 ms, mean W_CPU must be below 50 ms and p99(W_CPU) below 250 ms.
 
-| Hệ / cấu hình | γ knee → γ xác nhận (req/s) | X tại knee / X_max (req/s) | U_CPU cao nhất | γ tăng P_block đầu tiên | γ đạt 1% đầu tiên | γ max đạt 4 ngưỡng |
+| System and configuration | Knee γ → confirming γ (req/s) | X at knee / X_max (req/s) | Peak U_CPU | First γ where P_block rises | First γ with P_block ≥ 1% | Highest γ meeting all four thresholds |
 |---|---|---:|---:|---:|---:|---:|
-| Event loop · c=1 · K=100 | 1000 → 1200 | 987.9 (98.8%) / 1000 | 100.00% ở γ=1200 | 1000 | 1000 | 800 |
-| Loom · c=8 · K=800 | 8000 → 10000 | 7955 (99.4%) / 8000 | 100.00% ở γ=10000 | 10000 | 10000 | 8000 |
-| Bun · c=8 · K=800 · κ=1 | 8000 → 10000 | 7883 (98.5%) / 8000 | 100.00% ở γ=10000 | 8000 | 8000 | 7000 |
-| Bun · c=8 · K=800 · κ=1.25 | 7000 → 8000 | 6365 (99.4%) / 6400 | 100.00% ở γ=7000 | 6000 | 7000 | 6000 |
+| Event loop · c=1 · K=100 | 1000 → 1200 | 987.9 (98.8%) / 1000 | 100.00% at γ=1200 | 1000 | 1000 | 800 |
+| Loom · c=8 · K=800 | 8000 → 10000 | 7955 (99.4%) / 8000 | 100.00% at γ=10000 | 10000 | 10000 | 8000 |
+| Bun · c=8 · K=800 · κ=1 | 8000 → 10000 | 7883 (98.5%) / 8000 | 100.00% at γ=10000 | 8000 | 8000 | 7000 |
+| Bun · c=8 · K=800 · κ=1.25 | 7000 → 8000 | 6365 (99.4%) / 6400 | 100.00% at γ=7000 | 6000 | 7000 | 6000 |
 
-CPU đạt U cao nhất ở Event loop · c=1 · K=100, Loom · c=8 · K=800, Bun · c=8 · K=800 · κ=1, Bun · c=8 · K=800 · κ=1.25 (100.00%).
+Peak CPU utilization was 100.00% for Event loop · c=1 · K=100, Loom · c=8 · K=800, Bun · c=8 · K=800 · κ=1, Bun · c=8 · K=800 · κ=1.25.
 
-P_block bắt đầu tăng sớm nhất ở Event loop · c=1 · K=100, tại γ=1000 req/s.
+The earliest increase in P_block occurred at γ=1000 req/s for Event loop · c=1 · K=100.
 
-### Thời gian lưu CPU khi D = 200 ms (bảng 1 của Design.pdf)
+### CPU residence time at D = 200 ms (Table 1 of Design.pdf)
 
-| Cấu hình | γ (req/s) | TB CPU (ms, ngưỡng < 50) | p99 CPU (ms, ngưỡng < 250) |
+| Configuration | γ (req/s) | Mean CPU time (ms, target < 50) | p99 CPU time (ms, target < 250) |
 |---|---:|---:|---:|
-| shared_D_200ms | 6000 | 1.190 | chưa đo |
-| partitioned_D_200ms | 6000 | 10.720 | chưa đo |
+| shared_D_200ms | 6000 | 1.190 | unmeasured |
+| partitioned_D_200ms | 6000 | 10.720 | unmeasured |
 
-U đo mức bận của các worker CPU. Với nguồn mở và I/O vô hạn chỗ, CPU đặt trần thông lượng. Ở trạng thái dừng, R = W_CPU + D và L_IO = X·D là các quan hệ trung bình. Luồng rời trạm CPU hữu hạn có thể khác Poisson. S8 giới hạn chỗ tại backend, nên công thức Erlang-B cho dòng Poisson độc lập cần được kiểm tra trước khi áp vào trạm này. P_block của S8 trong bộ dữ liệu hiện tại gộp từ chối tại CPU và backend.
+U is the fraction of time CPU workers are busy. With an open workload and unlimited I/O capacity, the CPU sets the throughput ceiling. At steady state, R = W_CPU + D and L_IO = X·D relate mean values. Departures from a finite-capacity CPU station can deviate from a Poisson process. S8 limits backend capacity, so applying the Erlang-B formula there requires checking its assumption of independent Poisson arrivals. The S8 blocking probability in this dataset includes rejections at both the CPU and the backend.
 
-## Kiểm tra nhất quán theo định luật Little, mức sử dụng CPU và trần thông lượng
+## Little's law, CPU utilization and the throughput ceiling
 
-Kiểm tra các cấu hình phân biệt của từng CSV: open-loop đối chiếu `L_CPU ≈ X·W_CPU`, `L_IO ≈ X·D`, `L_sys ≈ X·R` và `U ≈ X·s_eff/c` (ngưỡng kiểm tra 3%, loại các cấu hình có `backend_limit` hoặc `heavy_prob`); closed-loop đối chiếu `X·R + X_err·t_err ≈ C` (kèm CI95 theo từng seed nếu có) và điều kiện vật lý `X ≤ X_max`.
+Each CSV is checked once per distinct configuration. Open-loop checks compare `L_CPU ≈ X·W_CPU`, `L_IO ≈ X·D`, `L_sys ≈ X·R` and `U ≈ X·s_eff/c` with a 3% tolerance, excluding finite backends and heavy-request mixtures. Closed-loop checks compare `X·R + X_err·t_err ≈ C` and test the physical limit `X ≤ X_max`, using 95% confidence intervals across seeds when available.
 
-| Tệp open-loop | Kiểm tra | n cấu hình phân biệt | Lệch max (%) | Đạt ≤ 3% |
+| Open-loop dataset | Check | Distinct configurations | Max deviation (%) | Within 3% |
 |---|---|---:|---:|---:|
-| e1 | Little CPU | 44 | 1.51% | 44/44 |
-| e1 | Little I/O | 44 | 0.893% | 44/44 |
-| e1 | Little hệ thống | 44 | 0.643% | 44/44 |
+| e1 | Little's law for the CPU | 44 | 1.51% | 44/44 |
+| e1 | Little's law for I/O | 44 | 0.893% | 44/44 |
+| e1 | Little's law for the system | 44 | 0.643% | 44/44 |
 | e1 | U vs X/X_max | 44 | 0.999% | 44/44 |
-| e2 | Little CPU | 28 | 0.491% | 28/28 |
-| e2 | Little I/O | 28 | 0.647% | 28/28 |
-| e2 | Little hệ thống | 28 | 0.181% | 28/28 |
+| e2 | Little's law for the CPU | 28 | 0.491% | 28/28 |
+| e2 | Little's law for I/O | 28 | 0.647% | 28/28 |
+| e2 | Little's law for the system | 28 | 0.181% | 28/28 |
 | e2 | U vs X/X_max | 28 | 1.01% | 28/28 |
-| e3 | Little CPU | 14 | 0.578% | 14/14 |
-| e3 | Little I/O | 14 | 0.627% | 14/14 |
-| e3 | Little hệ thống | 14 | 1.18% | 14/14 |
+| e3 | Little's law for the CPU | 14 | 0.578% | 14/14 |
+| e3 | Little's law for I/O | 14 | 0.627% | 14/14 |
+| e3 | Little's law for the system | 14 | 1.18% | 14/14 |
 | e3 | U vs X/X_max | 14 | 0.75% | 14/14 |
 
-- Kiểm tra Little hệ thống (`L_sys ≈ X·R`) trên từng lượt seed độc lập: `e1` (440/440 lượt, max `2.04%`), `e2` (280/280 lượt, max `0.735%`), `e3` (140/140 lượt, max `1.53%`).
-- Kịch bản S8 (`backend_limit` hữu hạn): `L_io_mean` tối đa = 295.18 ≤ giới hạn 300 (đạt).
-- Hệ kín (thiết kế E2, tệp e4_closed_loop.csv): `30/30` cấu hình đạt đồng thời Little ≤ 3% (sai lệch tuyệt đối tối đa `0.646%`) và tiêu chí thông lượng (trung bình ≤ 1,03·X_max, cận dưới CI95 ≤ X_max khi có CI).
-- Cận dưới CI95 đối xứng âm (do biến không âm rất gần 0): e1.Pblock (1 dòng, min=-3.92e-05); e1.X_err (1 dòng, min=-0.235); e1.Wq (2 dòng, min=-2.96e-10).
+- Independent runs meeting the system-wide Little's law check (`L_sys ≈ X·R`) by dataset — `e1` (440/440 runs within tolerance, max deviation `2.04%`), `e2` (280/280 runs within tolerance, max deviation `0.735%`), `e3` (140/140 runs within tolerance, max deviation `1.53%`).
+- In S8, the maximum `L_io_mean` is 295.18 against a backend limit of 300 (pass).
+- In the closed-loop experiment (design E2, e4_closed_loop.csv), `30/30` configurations satisfy both Little's law within 3% (maximum absolute deviation `0.646%`) and the throughput criteria (mean ≤ 1.03·X_max and lower 95% confidence bound ≤ X_max when available).
+- These nonnegative metrics have symmetric 95% confidence intervals extending below zero because their means are close to zero — e1.Pblock (row count 1, min=-3.92e-05), e1.X_err (row count 1, min=-0.235), e1.Wq (row count 2, min=-2.96e-10).
 
-## Sai lệch mô phỏng và giải tích
+## Deviation between simulation and analytical results
 
-δ = 100·|mô phỏng − giải tích| / |giải tích|. Báo cáo dùng sai số tuyệt đối cho ana_Pblock ≤ 0,001 (0,1%) và ana_Wq ≤ 10⁻⁶ s (0,001 ms). Đây là các ngưỡng phân tích của bộ sinh báo cáo. Bảng 1 của Design.pdf yêu cầu dùng sai số tuyệt đối khi P_block nhỏ.
+Relative error is δ = 100·|simulation − theory| / |theory|. The report uses absolute error when ana_Pblock ≤ 0.001 (0.1%) or ana_Wq ≤ 10⁻⁶ s (0.001 ms). The report generator defines these cutoffs. Table 1 of Design.pdf calls for absolute error when P_block is small.
 
-| Tệp / tải | Chỉ số | n cấu hình | δ TB (%) | δ max (%) | δ < 3% (tandem, Design §9.4) | Lý thuyết trong CI95 |
+| Dataset and load | Metric | Configurations | Mean δ (%) | Max δ (%) | Count with δ < 3% (tandem, Design §9.4) | 95% CIs containing theory |
 |---|---|---:|---:|---:|---:|---:|
-| e1 (toàn bộ) | X | 44 | 0.2227 | 0.9988 | — | 33/44 |
-| e1 (toàn bộ) | R | 44 | 1.042 | 17.77 | 41 | 36/44 |
-| e1 (toàn bộ) | Pblock | 15 | 11.94 | 100 | 11 | 7/15 |
-| e1 (toàn bộ) | U | 44 | 0.27 | 0.5599 | — | 13/44 |
-| e1 (toàn bộ) | W_cpu | 44 | 1.946 | 35.59 | — | 18/44 |
-| e1 (toàn bộ) | Wq | 38 | 2.911 | 36.33 | — | 27/38 |
-| e1 (toàn bộ) | L_cpu | 44 | 1.806 | 34.89 | — | 27/44 |
-| e1 (toàn bộ) | L_io | 44 | 0.3397 | 0.6334 | 44 | 42/44 |
-| e1 (toàn bộ) | L_sys | 44 | 0.9077 | 17.6 | — | 39/44 |
-| e1 (tải thấp) | X | 4 | 0.03948 | 0.03976 | — | 4/4 |
-| e1 (tải thấp) | R | 4 | 0.3947 | 0.3973 | 4 | 4/4 |
-| e1 (tải thấp) | U | 4 | 0.3253 | 0.4079 | — | 2/4 |
-| e1 (tải thấp) | W_cpu | 4 | 0.2795 | 0.3898 | — | 2/4 |
-| e1 (tải thấp) | Wq | 3 | 0.609 | 0.9688 | — | 3/3 |
-| e1 (tải thấp) | L_cpu | 4 | 0.3205 | 0.4273 | — | 2/4 |
-| e1 (tải thấp) | L_io | 4 | 0.4225 | 0.4225 | 4 | 4/4 |
-| e1 (tải thấp) | L_sys | 4 | 0.4203 | 0.4226 | — | 4/4 |
-| e1 (gần trần) | X | 4 | 0.2899 | 0.4709 | — | 2/4 |
-| e1 (gần trần) | R | 4 | 6.74 | 17.77 | 1 | 3/4 |
-| e1 (gần trần) | Pblock | 3 | 53.88 | 100 | 0 | 2/3 |
-| e1 (gần trần) | U | 4 | 0.2043 | 0.5312 | — | 3/4 |
-| e1 (gần trần) | W_cpu | 4 | 14.14 | 35.59 | — | 3/4 |
-| e1 (gần trần) | Wq | 4 | 14.51 | 36.33 | — | 3/4 |
-| e1 (gần trần) | L_cpu | 4 | 13.95 | 34.89 | — | 3/4 |
-| e1 (gần trần) | L_io | 4 | 0.1764 | 0.2475 | 4 | 4/4 |
-| e1 (gần trần) | L_sys | 4 | 6.595 | 17.6 | — | 3/4 |
-| e2 (toàn bộ) | X | 18 | 0.2795 | 1.006 | — | 15/18 |
-| e2 (toàn bộ) | R | 18 | 0.5519 | 0.9902 | 18 | 7/18 |
-| e2 (toàn bộ) | Pblock | 13 | 1.621 | 8.699 | 11 | 11/13 |
-| e2 (toàn bộ) | U | 18 | 0.1664 | 0.5793 | — | 7/18 |
-| e2 (toàn bộ) | W_cpu | 18 | 0.965 | 3.393 | — | 13/18 |
-| e2 (toàn bộ) | Wq | 17 | 1.381 | 5.282 | — | 14/17 |
-| e2 (toàn bộ) | L_cpu | 18 | 0.7527 | 4.125 | — | 16/18 |
-| e2 (toàn bộ) | L_io | 18 | 0.3202 | 0.5782 | 18 | 17/18 |
-| e2 (toàn bộ) | L_sys | 18 | 0.316 | 0.6818 | — | 16/18 |
-| e3 (toàn bộ) | X | 14 | 0.1467 | 0.2943 | — | 13/14 |
-| e3 (toàn bộ) | R | 14 | 0.6159 | 1.03 | 14 | 5/14 |
-| e3 (toàn bộ) | Pblock | 8 | 1.522 | 2.442 | 8 | 8/8 |
-| e3 (toàn bộ) | U | 14 | 0.2486 | 0.4591 | — | 6/14 |
-| e3 (toàn bộ) | W_cpu | 14 | 1.229 | 2.988 | — | 7/14 |
-| e3 (toàn bộ) | Wq | 14 | 2.731 | 6.982 | — | 12/14 |
-| e3 (toàn bộ) | L_cpu | 14 | 1.006 | 2.353 | — | 12/14 |
-| e3 (toàn bộ) | L_io | 14 | 0.3611 | 0.4612 | 14 | 14/14 |
-| e3 (toàn bộ) | L_sys | 14 | 0.4331 | 0.7505 | — | 13/14 |
+| e1 (all loads) | X | 44 | 0.2227 | 0.9988 | — | 33/44 |
+| e1 (all loads) | R | 44 | 1.042 | 17.77 | 41 | 36/44 |
+| e1 (all loads) | Pblock | 15 | 11.94 | 100 | 11 | 7/15 |
+| e1 (all loads) | U | 44 | 0.27 | 0.5599 | — | 13/44 |
+| e1 (all loads) | W_cpu | 44 | 1.946 | 35.59 | — | 18/44 |
+| e1 (all loads) | Wq | 38 | 2.911 | 36.33 | — | 27/38 |
+| e1 (all loads) | L_cpu | 44 | 1.806 | 34.89 | — | 27/44 |
+| e1 (all loads) | L_io | 44 | 0.3397 | 0.6334 | 44 | 42/44 |
+| e1 (all loads) | L_sys | 44 | 0.9077 | 17.6 | — | 39/44 |
+| e1 (low load) | X | 4 | 0.03948 | 0.03976 | — | 4/4 |
+| e1 (low load) | R | 4 | 0.3947 | 0.3973 | 4 | 4/4 |
+| e1 (low load) | U | 4 | 0.3253 | 0.4079 | — | 2/4 |
+| e1 (low load) | W_cpu | 4 | 0.2795 | 0.3898 | — | 2/4 |
+| e1 (low load) | Wq | 3 | 0.609 | 0.9688 | — | 3/3 |
+| e1 (low load) | L_cpu | 4 | 0.3205 | 0.4273 | — | 2/4 |
+| e1 (low load) | L_io | 4 | 0.4225 | 0.4225 | 4 | 4/4 |
+| e1 (low load) | L_sys | 4 | 0.4203 | 0.4226 | — | 4/4 |
+| e1 (near capacity) | X | 4 | 0.2899 | 0.4709 | — | 2/4 |
+| e1 (near capacity) | R | 4 | 6.74 | 17.77 | 1 | 3/4 |
+| e1 (near capacity) | Pblock | 3 | 53.88 | 100 | 0 | 2/3 |
+| e1 (near capacity) | U | 4 | 0.2043 | 0.5312 | — | 3/4 |
+| e1 (near capacity) | W_cpu | 4 | 14.14 | 35.59 | — | 3/4 |
+| e1 (near capacity) | Wq | 4 | 14.51 | 36.33 | — | 3/4 |
+| e1 (near capacity) | L_cpu | 4 | 13.95 | 34.89 | — | 3/4 |
+| e1 (near capacity) | L_io | 4 | 0.1764 | 0.2475 | 4 | 4/4 |
+| e1 (near capacity) | L_sys | 4 | 6.595 | 17.6 | — | 3/4 |
+| e2 (all loads) | X | 18 | 0.2795 | 1.006 | — | 15/18 |
+| e2 (all loads) | R | 18 | 0.5519 | 0.9902 | 18 | 7/18 |
+| e2 (all loads) | Pblock | 13 | 1.621 | 8.699 | 11 | 11/13 |
+| e2 (all loads) | U | 18 | 0.1664 | 0.5793 | — | 7/18 |
+| e2 (all loads) | W_cpu | 18 | 0.965 | 3.393 | — | 13/18 |
+| e2 (all loads) | Wq | 17 | 1.381 | 5.282 | — | 14/17 |
+| e2 (all loads) | L_cpu | 18 | 0.7527 | 4.125 | — | 16/18 |
+| e2 (all loads) | L_io | 18 | 0.3202 | 0.5782 | 18 | 17/18 |
+| e2 (all loads) | L_sys | 18 | 0.316 | 0.6818 | — | 16/18 |
+| e3 (all loads) | X | 14 | 0.1467 | 0.2943 | — | 13/14 |
+| e3 (all loads) | R | 14 | 0.6159 | 1.03 | 14 | 5/14 |
+| e3 (all loads) | Pblock | 8 | 1.522 | 2.442 | 8 | 8/8 |
+| e3 (all loads) | U | 14 | 0.2486 | 0.4591 | — | 6/14 |
+| e3 (all loads) | W_cpu | 14 | 1.229 | 2.988 | — | 7/14 |
+| e3 (all loads) | Wq | 14 | 2.731 | 6.982 | — | 12/14 |
+| e3 (all loads) | L_cpu | 14 | 1.006 | 2.353 | — | 12/14 |
+| e3 (all loads) | L_io | 14 | 0.3611 | 0.4612 | 14 | 14/14 |
+| e3 (all loads) | L_sys | 14 | 0.4331 | 0.7505 | — | 13/14 |
 
-Các dòng dưới ngưỡng mẫu số khả quan sát: e1.Pblock: 29 dòng (|sim−ana| max = 0.006751 điểm %), e1.Wq: 6 dòng (|sim−ana| max = 4.817e-05 ms), e2.Pblock: 5 dòng (|sim−ana| max = 0.02665 điểm %), e2.Wq: 1 dòng (|sim−ana| max = 1.541e-05 ms), e3.Pblock: 6 dòng (|sim−ana| max = 1.394e-05 điểm %).
+Rows at or below the denominator cutoff for relative error — e1.Pblock (row count 29, max |sim−ana| = 0.006751 percentage points), e1.Wq (row count 6, max |sim−ana| = 4.817e-05 ms), e2.Pblock (row count 5, max |sim−ana| = 0.02665 percentage points), e2.Wq (row count 1, max |sim−ana| = 1.541e-05 ms), e3.Pblock (row count 6, max |sim−ana| = 1.394e-05 percentage points).
 
-Hình 8 đối chiếu 18 cấu hình trạm đơn. Cờ sai số và độ bao phủ của CI95 được báo riêng trong fig8_verification.md.
+Figure 8 compares 18 single-station configurations. The file fig8_verification.md reports the error flag and 95% confidence interval coverage separately.
 
-## Xếp hạng độ nhạy theo các lát cắt đã chạy
+## Sensitivity rankings across the measured sweeps
 
-Với mỗi chỉ số, xếp theo biên độ lớn nhất (`max − min`) trong từng lát cắt có đối chứng của CSV. Khi quét s hoặc D, giữ tải đến tuyệt đối cố định, ưu tiên lưới E3 ở 160 req/s. Khi quét c, ưu tiên so theo ρ_ref = 0,95 và cùng K/core nếu có, kế tiếp dùng cùng γ, K. Thứ hạng phụ thuộc vào các mức tham số khảo sát.
+For each metric, factors are ranked by the largest range (`max − min`) observed in a controlled sweep. Sweeps of s or D hold the arrival rate fixed and use the E3 grid at 160 req/s when available. Sweeps of c use ρ_ref = 0.95 and equal K per core when possible, then fall back to fixed γ and K. Rankings depend on the parameter levels tested.
 - X (req/s) — γ 7767, c 6709, C 6037, s 2810, K 1770, κ 1613, D 20.02
 - R (ms) — C 4897, c 249.6, D 191.5, γ 122.1, K 119.6, s 46.18, κ 18.8
-- Pblock (điểm %) — C 99.8, γ 90.11, c 89.38, s 46.83, K 23.45, κ 23.15, D 0.0007861
+- Pblock (percentage points) — C 99.8, γ 90.11, c 89.38, s 46.83, K 23.45, κ 23.15, D 0.0007861
 - Wq (ms) — C 4898, c 249.5, γ 122, K 119.5, s 44.25, κ 18.31, D 0.04433
-- U (điểm %) — γ 97.5, C 75.47, s 62.35, c 53.02, K 28.05, κ 12.97, D 0
+- U (percentage points) — γ 97.5, C 75.47, s 62.35, c 53.02, K 28.05, κ 12.97, D 0
 
-## So sánh Spring Loom với Bun
+## Spring Loom and Bun
 
-Đối chiếu cùng tải, số worker, sức chứa, thời gian CPU và I/O, phân phối phục vụ. Với κ = 1, hai kiến trúc có cùng năng lực CPU danh nghĩa. Với κ > 1, so sánh còn bao gồm giả định thời gian CPU của Bun tăng theo κ.
+Each comparison matches the arrival rate, worker count, capacity, CPU and I/O times, and service-time distribution. At κ = 1, the two architectures have the same nominal CPU capacity. At κ > 1, the comparison also includes the assumed increase in Bun's CPU service time by a factor of κ.
 
-| Tệp / điều kiện | κ Bun | Chỉ số | Loom [CI95] | Bun [CI95] | So sánh thống kê |
+| Dataset and conditions | Bun κ | Metric | Loom [95% CI] | Bun [95% CI] | Paired comparison |
 |---|---:|---|---:|---:|---|
 | e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 200.1 [199.5, 200.7] | 200.1 [199.5, 200.7] | Δ=+0.0007438 [-0.003894, +0.005382], n=10, p_pair=0.725, d_z=0.115 |
 | e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.2 [50.97, 51.43] | 51.23 [51.01, 51.45] | Δ=-0.02762 [-0.03406, -0.02119], n=10, p_pair=4.56e-06, d_z=-3.07 |
-| e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 200.1 [199.5, 200.7] | 200.1 [199.5, 200.7] | Δ=+4.351e-06 [-0.00353, +0.003539], n=10, p_pair=0.998, d_z=0.000881 |
 | e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.2 [50.97, 51.43] | 51.49 [51.27, 51.72] | Δ=-0.2941 [-0.3004, -0.2877], n=10, p_pair=3.23e-15, d_z=-33.2 |
-| e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 500.2 [498.7, 501.6] | 500.2 [498.7, 501.6] | Δ=+0.003691 [-0.004702, +0.01208], n=10, p_pair=0.346, d_z=0.315 |
 | e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.19 [50.98, 51.41] | 51.26 [51.05, 51.48] | Δ=-0.06898 [-0.07372, -0.06425], n=10, p_pair=1.08e-10, d_z=-10.4 |
-| e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 500.2 [498.7, 501.6] | 500.2 [498.7, 501.6] | Δ=+0.005541 [-0.005396, +0.01648], n=10, p_pair=0.281, d_z=0.362 |
 | e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.19 [50.98, 51.41] | 51.55 [51.34, 51.77] | Δ=-0.3598 [-0.3651, -0.3545], n=10, p_pair=1.08e-16, d_z=-48.5 |
-| e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=500, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 800.3 [798, 802.7] | 800.3 [798, 802.6] | Δ=+0.02371 [+0.01477, +0.03264], n=10, p_pair=0.000203, d_z=1.9 |
 | e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.2 [50.98, 51.42] | 51.31 [51.1, 51.53] | Δ=-0.114 [-0.1187, -0.1092], n=10, p_pair=1.21e-12, d_z=-17.2 |
-| e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 800.3 [798, 802.7] | 800.3 [798, 802.6] | Δ=+0.02671 [+0.01102, +0.04239], n=10, p_pair=0.0039, d_z=1.22 |
 | e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.2 [50.98, 51.42] | 51.63 [51.42, 51.85] | Δ=-0.4331 [-0.4388, -0.4274], n=10, p_pair=3.89e-17, d_z=-54.3 |
-| e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=800, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 1000 [997.3, 1003] | 1000 [997.3, 1003] | Δ=-0.007352 [-0.03477, +0.02007], n=10, p_pair=0.559, d_z=-0.192 |
 | e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.19 [50.97, 51.42] | 51.34 [51.12, 51.56] | Δ=-0.1468 [-0.1507, -0.1428], n=10, p_pair=2.61e-14, d_z=-26.4 |
-| e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 1000 [997.3, 1003] | 1000 [997.3, 1003] | Δ=-0.01481 [-0.06672, +0.0371], n=10, p_pair=0.535, d_z=-0.204 |
 | e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.19 [50.97, 51.42] | 51.68 [51.46, 51.9] | Δ=-0.4872 [-0.4933, -0.4811], n=10, p_pair=2.36e-17, d_z=-57.4 |
-| e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=1000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 1200 [1197, 1204] | 1200 [1197, 1204] | Δ=+0.004416 [-0.03647, +0.04531], n=10, p_pair=0.812, d_z=0.0773 |
 | e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.2 [50.98, 51.42] | 51.38 [51.16, 51.6] | Δ=-0.1786 [-0.1826, -0.1746], n=10, p_pair=4.44e-15, d_z=-32.1 |
-| e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 1200 [1197, 1204] | 1200 [1197, 1204] | Δ=-0.004514 [-0.03957, +0.03054], n=10, p_pair=0.777, d_z=-0.0921 |
 | e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.2 [50.98, 51.42] | 51.75 [51.53, 51.96] | Δ=-0.5425 [-0.5478, -0.5372], n=10, p_pair=2.59e-18, d_z=-73.4 |
-| e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=1200, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 2001 [1995, 2007] | 2001 [1995, 2007] | Δ=-5.816e-05 [-0.04333, +0.04322], n=10, p_pair=0.998, d_z=-0.000961 |
 | e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.2 [50.98, 51.42] | 51.54 [51.32, 51.75] | Δ=-0.3375 [-0.344, -0.3309], n=10, p_pair=1.34e-15, d_z=-36.7 |
-| e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 2001 [1995, 2007] | 2001 [1995, 2007] | Δ=-0.02211 [-0.1052, +0.06095], n=10, p_pair=0.562, d_z=-0.19 |
 | e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.2 [50.98, 51.42] | 52.02 [51.81, 52.24] | Δ=-0.8256 [-0.8346, -0.8167], n=10, p_pair=6.94e-18, d_z=-65.8 |
-| e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=2000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 4002 [3990, 4014] | 4002 [3991, 4014] | Δ=-0.02869 [-0.2924, +0.2351], n=10, p_pair=0.811, d_z=-0.0778 |
 | e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.24 [51, 51.47] | 52.23 [52, 52.47] | Δ=-0.9974 [-1.015, -0.9795], n=10, p_pair=6.17e-16, d_z=-40 |
-| e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 4002 [3990, 4014] | 4002 [3991, 4014] | Δ=-0.1913 [-0.5688, +0.1862], n=10, p_pair=0.281, d_z=-0.363 |
 | e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.24 [51, 51.47] | 53.57 [53.33, 53.81] | Δ=-2.334 [-2.367, -2.301], n=10, p_pair=6.74e-17, d_z=-51.1 |
-| e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=4000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 6005 [5992, 6019] | 6005 [5991, 6018] | Δ=+0.8758 [+0.257, +1.495], n=10, p_pair=0.0108, d_z=1.01 |
 | e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.36 [51.2, 51.52] | 54.25 [54.05, 54.45] | Δ=-2.89 [-2.945, -2.834], n=10, p_pair=1.12e-15, d_z=-37.4 |
-| e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 6005 [5992, 6019] | 5998 [5971, 6024] | Δ=+7.798 [-11.52, +27.12], n=10, p_pair=0.385, d_z=0.289 |
 | e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.36 [51.2, 51.52] | 71.54 [69.56, 73.52] | Δ=-20.18 [-22.15, -18.22], n=10, p_pair=2.38e-09, d_z=-7.36 |
 | e1, γ=6000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0.003103 [-0.003917, 0.01012] | Δ=-0.003103 [-0.01012, +0.003917], n=10, p_pair=0.343, d_z=-0.316 |
 | e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | X (req/s) | 7002 [6970, 7033] | 6998 [6968, 7028] | Δ=+3.224 [-2.546, +8.994], n=10, p_pair=0.238, d_z=0.4 |
 | e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | R (ms) | 51.82 [51.61, 52.03] | 58.33 [57.78, 58.88] | Δ=-6.516 [-6.989, -6.044], n=10, p_pair=1.76e-10, d_z=-9.86 |
-| e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | X (req/s) | 7002 [6970, 7033] | 6365 [6339, 6390] | Δ=+636.8 [+587.1, +686.4], n=10, p_pair=3.35e-10, d_z=9.17 |
 | e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | R (ms) | 51.82 [51.61, 52.03] | 163 [161.4, 164.6] | Δ=-111.2 [-112.8, -109.7], n=10, p_pair=6.83e-17, d_z=-51 |
 | e1, γ=7000, c=8, K=800, s=1 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 9.232 [8.625, 9.839] | Δ=-9.232 [-9.839, -8.625], n=10, p_pair=7.34e-11, d_z=-10.9 |
@@ -280,13 +280,13 @@ Với mỗi chỉ số, xếp theo biên độ lớn nhất (`max − min`) tron
 | e3, γ=6000, c=8, K=160, s=1 ms, D=200 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 2.372 [2.187, 2.558] | Δ=-2.372 [-2.558, -2.187], n=10, p_pair=3.41e-10, d_z=-9.16 |
 | e3, γ=6000, c=8, K=160, s=0.5 ms, D=50 ms, exp | 1.25 | X (req/s) | 6001 [5984, 6018] | 6002 [5984, 6019] | Δ=-0.4443 [-0.8624, -0.02617], n=10, p_pair=0.0397, d_z=-0.76 |
 | e3, γ=6000, c=8, K=160, s=0.5 ms, D=50 ms, exp | 1.25 | R (ms) | 50.72 [50.49, 50.95] | 51.4 [51.18, 51.63] | Δ=-0.6826 [-0.6925, -0.6728], n=10, p_pair=8.67e-17, d_z=-49.7 |
-| e3, γ=6000, c=8, K=160, s=0.5 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10, hiệu số hằng ở độ chính xác số; p_pair và d_z không xác định. |
+| e3, γ=6000, c=8, K=160, s=0.5 ms, D=50 ms, exp | 1.25 | Pblock (%) | 0 [0, 0] | 0 [0, 0] | Δ=+0, n=10. Paired differences are constant to numerical precision, so p_pair and d_z are undefined. |
 | e3, γ=6000, c=8, K=160, s=2 ms, D=50 ms, exp | 1.25 | X (req/s) | 3992 [3975, 4009] | 3192 [3171, 3212] | Δ=+800.4 [+790.6, +810.2], n=10, p_pair=1.97e-17, d_z=58.6 |
 | e3, γ=6000, c=8, K=160, s=2 ms, D=50 ms, exp | 1.25 | R (ms) | 89.85 [89.44, 90.25] | 97.59 [97.08, 98.09] | Δ=-7.739 [-7.901, -7.576], n=10, p_pair=2.58e-15, d_z=-34.1 |
 | e3, γ=6000, c=8, K=160, s=2 ms, D=50 ms, exp | 1.25 | Pblock (%) | 33.49 [33.11, 33.87] | 46.83 [46.47, 47.19] | Δ=-13.34 [-13.53, -13.15], n=10, p_pair=8.42e-17, d_z=-49.9 |
 
-Δ là chênh lệch trung bình Loom − Bun theo seed, kèm CI95 Student của hiệu số. p_pair là kiểm định t hai phía cho hiệu số trung bình bằng 0. d_z là Δ chia độ lệch chuẩn mẫu của hiệu số. Các p-value chỉ xét từng phép so sánh.
+Δ is the mean paired difference (Loom − Bun) across seeds, with a 95% Student's t confidence interval. p_pair is the two-sided t-test p-value for a mean difference of zero. d_z is Δ divided by the sample standard deviation of the differences. Each p-value applies to one comparison.
 
-## E6 — ANOVA cho thiết kế giai thừa 2³
+## E6 — ANOVA for the 2³ factorial design
 
-Design.pdf, bảng 9–10 yêu cầu tám tổ hợp ρ_ref ∈ {0,7; 1,1}, K/core ∈ {10; 100}, c ∈ {1; 8}. Thiếu dữ liệu E6 cho thiết kế giai thừa này; chưa ước lượng được tác động chính và tương tác.
+Tables 9 and 10 of Design.pdf specify eight combinations of ρ_ref ∈ {0.7, 1.1}, K/core ∈ {10, 100} and c ∈ {1, 8}. The E6 data needed to estimate main effects and interactions are missing.

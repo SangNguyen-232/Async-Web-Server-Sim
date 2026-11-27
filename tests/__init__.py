@@ -1,1 +1,1 @@
-"""Package kiểm thử Verification cơ bản."""
+"""Basic simulation verification tests."""

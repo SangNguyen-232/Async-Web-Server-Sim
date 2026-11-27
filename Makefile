@@ -54,7 +54,7 @@ reports = (
     "A user manual/User-manual.pdf",
 )
 layout = {
-    "": (".gitignore LICENSE Makefile README.md requirements.txt"),
+    "": (".gitignore GUIDE.md LICENSE Makefile README.md requirements.txt"),
     "apps": ("__init__.py benchmark_experiments_app.py distributed_sequential_app.py plotting_app.py "
              "simulator_app.py synchronous_sequential_app.py"),
     "bkitevsim": ".gitkeep",

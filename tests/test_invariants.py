@@ -29,8 +29,11 @@ def test_closed_loop_littles_law():
 
 
 def test_non_blocking_io_behavior():
-    """Với c=1, s=1ms, D=200ms (I/O gấp 200 lần CPU), tải 500 req/s (rho_cpu=0.5)
-    phải thông suốt nhờ I/O non-blocking (không bị nghẽn theo lambda*(s+D)=100.5)."""
+    """One CPU with 1 ms service time should sustain 500 requests/s (rho_cpu=0.5).
+
+    The 200 ms I/O delay overlaps with CPU work. Blocking I/O would instead give
+    an offered load of lambda * (s + D) = 100.5.
+    """
     cfg = SimConfig(
         gamma=500.0, c=1, K=100, s=1e-3, D=200e-3,
         arch="shared", n_req=25_000, seed=21,
@@ -39,7 +42,7 @@ def test_non_blocking_io_behavior():
     assert m.conservation_ok is True
     assert m.Pblock < 0.02
     assert abs(m.X - 500.0) / 500.0 < 0.05
-    assert m.L_io > 50.0  # Số phiên I/O treo đồng thời lớn nhưng CPU vẫn rảnh để phục vụ
+    assert m.L_io > 50.0  # The CPU can serve requests while many I/O operations are pending.
 
 
 def test_zero_io_delay_bypasses_io_station():
@@ -79,7 +82,7 @@ def test_dispatcher_equivalence():
 
 
 def test_special_scenarios_s8_and_s10():
-    # S8: Giới hạn kết nối backend I/O
+    # S8 caps concurrent backend I/O connections.
     cfg_s8 = SimConfig(
         gamma=7000.0, c=8, K=400, s=1e-3, D=50e-3,
         arch="shared", backend_limit=300, n_req=25_000, seed=55,
@@ -88,7 +91,7 @@ def test_special_scenarios_s8_and_s10():
     assert m_s8.conservation_ok is True
     assert m_s8.L_io <= 300.0 + 1e-6
 
-    # S10: Tác vụ CPU nặng bất thường trên Event Loop (c=1) vs Spring Loom (c=8)
+    # S10 compares occasional long CPU tasks on Event Loop (c=1) and Spring Loom (c=8).
     cfg_el = SimConfig(
         gamma=900.0, c=1, K=200, s=1e-3, D=10e-3,
         arch="shared", heavy_prob=0.05, heavy_mult=20.0, n_req=20_000, seed=77,
@@ -102,7 +105,7 @@ def test_special_scenarios_s8_and_s10():
     assert m_loom.R < m_el.R
     
 def test_closed_loop_high_load_no_ceiling_violation():
-    """Đảm bảo ở tải hệ kín cao (C=5000, K=200), thông lượng X không vượt trần CPU c/s=8000."""
+    """Check the CPU throughput ceiling (c/s = 8000 requests/s) at high closed-loop load (C=5000, K=200)."""
     C = 5000
     t_err = 0.01
     cfg = SimConfig(
@@ -118,7 +121,7 @@ def test_closed_loop_high_load_no_ceiling_violation():
 
 
 def test_saturation_rho_one_dynamic_warmup():
-    """Đảm bảo tại đúng điểm bão hòa rho=1.0 (gamma=8000, c=8, s=1ms), warm-up động được kích hoạt."""
+    """Check adaptive warm-up at saturation (rho=1, gamma=8000 requests/s, c=8, s=1 ms)."""
     cfg = SimConfig(
         gamma=8000.0, c=8, K=160, s=1e-3, D=50e-3,
         arch="shared", n_req=25_000, seed=42,

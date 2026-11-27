@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="653" viewBox="0 0 1120 653" role="img" aria-labelledby="title desc">
-  <title id="title">Sơ đồ lớp của các logical process</title>
-  <desc id="desc">Sáu logical process nghiệp vụ kế thừa BaseSimLP. BaseSimLP kế thừa BkSysCoLogicalProcess, lớp coroutine kế thừa BkSysLogicalProcess. Mỗi hộp liệt kê một số thuộc tính và phương thức có trong mã.</desc>
+  <title id="title">Logical process class diagram</title>
+  <desc id="desc">Six model-specific logical processes inherit from BaseSimLP. BaseSimLP extends BkSysCoLogicalProcess, the coroutine subclass of BkSysLogicalProcess. Each box lists selected attributes and methods from the code.</desc>
   <rect x="0" y="0" width="1120" height="653" rx="0" fill="#ffffff" stroke="none"/>
-  <text x="27" y="44" font-family="sans-serif" font-size="31" font-weight="700" fill="#182d3b" text-anchor="start">Sơ đồ lớp của các logical process</text>
+  <text x="27" y="44" font-family="sans-serif" font-size="31" font-weight="700" fill="#182d3b" text-anchor="start">Logical process class diagram</text>
   <rect x="405" y="68" width="310" height="97" rx="4" fill="#e8eff3" stroke="#8aa2ad"/>
   <text x="419" y="92" font-family="sans-serif" font-size="17.5" font-weight="700" fill="#182d3b" text-anchor="start">BkSysLogicalProcess</text>
   <path d="M405 103 H715" fill="none" stroke="#bbccd3" stroke-width="2"/>
@@ -71,8 +71,8 @@
   <polygon points="404,399 391,392 391,406" fill="#ffffff" stroke="#476273" stroke-width="2"/>
   <path d="M803 240 H766 V558 H803 M803 399 H729" fill="none" stroke="#476273" stroke-width="2"/>
   <polygon points="716,399 729,392 729,406" fill="#ffffff" stroke="#476273" stroke-width="2"/>
-  <text x="405" y="494" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">Mũi tam giác rỗng chỉ lớp cha.</text>
-  <text x="405" y="518" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">Mỗi cấu hình tạo một dispatcher CPU</text>
-  <text x="405" y="539" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">và c đối tượng WorkerLP. IoLP được</text>
-  <text x="405" y="560" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">tạo khi D &gt; 0.</text>
+  <text x="405" y="494" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">Hollow triangles point to the parent class.</text>
+  <text x="405" y="518" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">Each configuration creates one CPU dispatcher</text>
+  <text x="405" y="539" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">and c WorkerLP instances. It creates IoLP</text>
+  <text x="405" y="560" font-family="sans-serif" font-size="14" font-weight="400" fill="#425b6b" text-anchor="start">when D &gt; 0.</text>
 </svg>

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
-# Hằng số LP ID thống nhất cho toàn hệ thống
+# Logical process IDs shared by all scenarios
 SRC_ID = 0
 DISP_ID = 1
 IO_ID = 2
@@ -11,32 +11,32 @@ WORKER_BASE_ID = 10
 
 @dataclass
 class SimConfig:
-    """Tham số đầu vào cho một kịch bản mô phỏng DES."""
-    gamma: float                        # Tốc độ đến tổng (req/s) - dùng cho open-loop
-    c: int = 1                          # Số core / worker / carrier thread
-    K: int = 100                        # Tổng sức chứa trạm CPU (đang chạy + hàng chờ)
-    s: float = 1e-3                     # Thời gian phục vụ CPU trung bình (giây)
-    D: float = 50e-3                    # Độ trễ I/O trung bình (giây), 0 = bỏ qua trạm I/O
+    """Input parameters for a discrete-event simulation scenario."""
+    gamma: float                        # Total open-loop arrival rate (requests/s)
+    c: int = 1                          # Number of cores, workers, or carrier threads
+    K: int = 100                        # CPU station capacity, including requests in service and in the queue
+    s: float = 1e-3                     # Mean CPU service time (seconds)
+    D: float = 50e-3                    # Mean I/O delay (seconds), with 0 bypassing the I/O station
     arch: str = "shared"                # "shared" (Event loop / Loom) | "partitioned" (Bun)
     routing: str = "random"             # "random" (Poisson split) | "rr" (Round-Robin)
-    kappa: float = 1.0                  # Hệ số chi phí CPU của kernel thread (Bun)
-    dist_cpu: str = "exp"               # "exp" (mũ) | "det" (xác định)
-    dist_io: str = "exp"                # "exp" (mũ) | "det" (xác định)
-    n_req: int = 30_000                 # Tổng số request sinh ra
-    warm_ratio: float = 0.10            # Tỉ lệ request khởi động tối thiểu
-    closed_C: int = 0                   # 0 = open-loop; > 0 = số kết nối đồng thời (closed-loop)
-    t_err: float = 1e-2                 # Thời gian chờ sau khi bị từ chối ở closed-loop (giây)
-    think_time: float = 0.0             # Think time z ở closed-loop (giây)
-    backend_limit: Optional[int] = None # None = M/M/inf; int = giới hạn kết nối backend (S8)
-    heavy_prob: float = 0.0             # Xác suất gặp tác vụ CPU nặng (S10)
-    heavy_mult: float = 20.0            # Hệ số nhân thời gian CPU của tác vụ nặng (S10)
+    kappa: float = 1.0                  # CPU service time multiplier for Bun kernel threads
+    dist_cpu: str = "exp"               # "exp" (exponential) | "det" (deterministic)
+    dist_io: str = "exp"                # "exp" (exponential) | "det" (deterministic)
+    n_req: int = 30_000                 # Total number of requests to generate
+    warm_ratio: float = 0.10            # Minimum fraction of requests used for warm-up
+    closed_C: int = 0                   # Number of concurrent closed-loop connections, or 0 for open-loop arrivals
+    t_err: float = 1e-2                 # Closed-loop retry delay after rejection (seconds)
+    think_time: float = 0.0             # Closed-loop think time z (seconds)
+    backend_limit: Optional[int] = None # Backend connection limit for S8, or None for M/M/inf
+    heavy_prob: float = 0.0             # Probability of a CPU-intensive task (S10)
+    heavy_mult: float = 20.0            # CPU service time multiplier for intensive tasks (S10)
     dispatcher_type: str = "sequential" # "sequential" | "distributed_sequential"
-    seed: int = 1                       # Hạt giống ngẫu nhiên
+    seed: int = 1                       # Random seed
 
 
 @dataclass
 class SimMetrics:
-    """Chỉ số thu thập được từ một lần chạy mô phỏng đơn."""
+    """Metrics collected during a single simulation run."""
     Pblock: float
     X: float
     R: float

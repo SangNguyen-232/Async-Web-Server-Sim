@@ -58,7 +58,7 @@ class SourceLP(BaseSimLP):
 
 
 class SharedDispatcherLP(BaseSimLP):
-    """Hàng chờ chung M/M/c/K (dùng cho Event loop c=1 và Spring Loom c=8)."""
+    """Shared M/M/c/K queue for Event Loop (c=1) and Spring Loom (c=8)."""
     def __init__(self, lp_id: int, seed: int = 1, c: int = 1, K: int = 100, **kw):
         super().__init__(lp_id, seed)
         self.c = c
@@ -98,7 +98,7 @@ class SharedDispatcherLP(BaseSimLP):
 
 
 class PartitionedDispatcherLP(BaseSimLP):
-    """Hàng chờ riêng từng kernel thread N x M/M/1/K (dùng cho Bun)."""
+    """Model Bun with a separate finite-capacity M/M/1 queue for each kernel thread."""
     def __init__(self, lp_id: int, seed: int = 1, c: int = 8, K: int = 800,
                  routing: str = "random", **kw):
         super().__init__(lp_id, seed)
@@ -113,7 +113,7 @@ class PartitionedDispatcherLP(BaseSimLP):
 
     @property
     def n(self) -> int:
-        """Tổng số request đang xử lý + đang chờ trên tất cả các hàng đợi con."""
+        """Total number of requests in service or waiting across all worker queues."""
         return sum(self.counts)
     
     def _log(self, t: float):
@@ -181,7 +181,7 @@ class WorkerLP(BaseSimLP):
 
 
 class IoLP(BaseSimLP):
-    """Trạm chờ I/O M/M/inf (hoặc M/M/c/c khi cấu hình backend_limit cho S8)."""
+    """I/O station modeled as M/M/inf, or M/M/c/c when S8 sets backend_limit."""
     def __init__(self, lp_id: int, seed: int = 1, D: float = 50e-3,
                  dist_io: str = "exp", backend_limit: Optional[int] = None, **kw):
         super().__init__(lp_id, seed)

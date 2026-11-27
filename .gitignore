@@ -1,0 +1,32 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+
+# Python cache & pytest
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ipynb_checkpoints/
+
+# CPython 3.13 bytecode included in the submission tree
+!/bkitevsim/core/__pycache__/
+!/bkitevsim/core/__pycache__/__init__.cpython-313.pyc
+!/bkitevsim/core/__pycache__/event.cpython-313.pyc
+!/bkitevsim/core/__pycache__/logical_coProcess.cpython-313.pyc
+!/bkitevsim/core/__pycache__/logical_process.cpython-313.pyc
+!/bkitevsim/core/__pycache__/simulation.cpython-313.pyc
+!/bkitevsim/queues/__pycache__/
+!/bkitevsim/queues/__pycache__/__init__.cpython-313.pyc
+!/bkitevsim/queues/__pycache__/ladder_queue.cpython-313.pyc
+!/bkitevsim/queues/__pycache__/priority_queue.cpython-313.pyc
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Submission archives
+*.zip
